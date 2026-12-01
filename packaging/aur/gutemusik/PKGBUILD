@@ -16,8 +16,7 @@ makedepends=('cargo' 'nodejs' 'npm' 'pkgconf')
 options=('!lto')
 source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/$_tag.tar.gz"
         'gutemusik.desktop')
-# TODO: fill in once the tag exists (updpkgsums).
-sha256sums=('SKIP'
+sha256sums=('6a5a1ae7508b14ed4fa3efe845ebf6e7d037aa635afd2a6bc0235b6286af519d'
             '5c7ed469c3df98b240f652f3eed044298d2742ae0316a2b4dfbc77cd79135d4b')
 
 _dir="GuteMusik-${_tag#v}"

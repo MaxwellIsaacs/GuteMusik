@@ -18,9 +18,9 @@ pkgbase = gutemusik-bin
 	options = !debug
 	source = LICENSE-0.1.0alpha::https://raw.githubusercontent.com/MaxwellIsaacs/GuteMusik/v0.1.0-alpha/LICENSE
 	source = gutemusik.desktop
-	sha256sums = SKIP
+	sha256sums = e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052
 	sha256sums = 5c7ed469c3df98b240f652f3eed044298d2742ae0316a2b4dfbc77cd79135d4b
 	source_x86_64 = GuteMusik_0.1.0-alpha_amd64.deb::https://github.com/MaxwellIsaacs/GuteMusik/releases/download/v0.1.0-alpha/GuteMusik_0.1.0-alpha_amd64.deb
-	sha256sums_x86_64 = SKIP
+	sha256sums_x86_64 = 17bbddef5158289885aea6b65cf69969568ec3328369e1a3925d55d9ae3c4086
 
 pkgname = gutemusik-bin

@@ -17,10 +17,9 @@ options=('!strip' '!debug')
 source_x86_64=("GuteMusik_${_ver}_amd64.deb::$url/releases/download/v$_ver/GuteMusik_${_ver}_amd64.deb")
 source=("LICENSE-$pkgver::https://raw.githubusercontent.com/MaxwellIsaacs/GuteMusik/v$_ver/LICENSE"
         'gutemusik.desktop')
-# TODO: fill in once the release exists (updpkgsums).
-sha256sums=('SKIP'
+sha256sums=('e57f1c320b8cf8798a7d2ff83a6f9e06a33a03585f6e065fea97f1d86db84052'
             '5c7ed469c3df98b240f652f3eed044298d2742ae0316a2b4dfbc77cd79135d4b')
-sha256sums_x86_64=('SKIP')
+sha256sums_x86_64=('17bbddef5158289885aea6b65cf69969568ec3328369e1a3925d55d9ae3c4086')
 
 prepare() {
   mkdir -p deb
@@ -38,6 +37,7 @@ package() {
   local png size
   for png in deb/usr/share/icons/hicolor/*/apps/*.png; do
     size=${png#deb/usr/share/icons/hicolor/}; size=${size%%/*}
+    size=${size%@2}  # Tauri ships 256x256@2, not a hicolor directory
     install -Dm644 "$png" "$pkgdir/usr/share/icons/hicolor/$size/apps/gutemusik.png"
   done
   install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
