@@ -1,243 +1,336 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
+import { invoke } from '@tauri-apps/api/core';
+import { listen } from '@tauri-apps/api/event';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
-import { usePluginAPI } from '../../context/PluginContext';
+import { WebglAddon } from '@xterm/addon-webgl';
 import '@xterm/xterm/css/xterm.css';
 
+// ── Module-level singleton: keeps PTY alive across navigations ──
+// Only the PTY process and a small output buffer live here.
+// The xterm UI is created/destroyed with the component.
+
+interface Session {
+  id: string;
+  dir: string;
+  alive: boolean;
+  buffer: string[];
+  /** Unsubscribe for the buffer-capture listener (active while xterm is detached). */
+  bufferUnsub: (() => void) | null;
+}
+
+let session: Session | null = null;
+
+// ── Component ──
+
 export const TerminalView: React.FC = () => {
-  const api = usePluginAPI();
-  const { invoke, listen } = api.ipc;
-  const terminalRef = useRef<HTMLDivElement>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<Terminal | null>(null);
-  const fitAddonRef = useRef<FitAddon | null>(null);
-  const [terminalId] = useState(() => `terminal-${Date.now()}`);
-  const [isConnected, setIsConnected] = useState(false);
-  const [cwd, setCwd] = useState(() => api.storage.get<string>('cwd') || '');
-  const [showConfig, setShowConfig] = useState(() => !api.storage.get<string>('cwd'));
-
-  const spawnTerminal = useCallback(async (directory: string) => {
-    if (!xtermRef.current || !fitAddonRef.current) return;
-
-    const term = xtermRef.current;
-    const fitAddon = fitAddonRef.current;
-
-    try {
-      fitAddon.fit();
-      const cols = term.cols;
-      const rows = term.rows;
-
-      await invoke('terminal_spawn', {
-        id: terminalId,
-        cwd: directory || undefined,
-        cols: cols,
-        rows: rows,
-      });
-
-      setIsConnected(true);
-
-      // Send initial command to launch claude
-      setTimeout(() => {
-        invoke('terminal_write', { id: terminalId, data: 'claude\n' });
-      }, 500);
-
-    } catch (error) {
-      console.error('Failed to spawn terminal:', error);
-      api.ui.toast(`Failed to start terminal: ${error}`);
-    }
-  }, [terminalId, api.ui, invoke]);
+  const fitRef = useRef<FitAddon | null>(null);
+  const sessionRef = useRef<Session | null>(null);
+  const [status, setStatus] = useState<'loading' | 'no-dir' | 'starting' | 'connected' | 'ended'>('loading');
+  const [musicDir, setMusicDir] = useState('');
 
   useEffect(() => {
-    if (!terminalRef.current || showConfig) return;
+    let disposed = false;
+    let outputUnsub: (() => void) | null = null;
+    let exitUnsub: (() => void) | null = null;
+    let resizeObs: ResizeObserver | null = null;
+    let resizeRaf = 0;
 
-    // Initialize xterm.js
-    const term = new Terminal({
-      cursorBlink: true,
-      fontFamily: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, Monaco, "Courier New", monospace',
-      fontSize: 13,
-      lineHeight: 1.3,
-      theme: {
-        background: '#0a0a0a',
-        foreground: '#e4e4e7',
-        cursor: '#a78bfa',
-        cursorAccent: '#0a0a0a',
-        selectionBackground: '#a78bfa40',
-        black: '#18181b',
-        red: '#f87171',
-        green: '#4ade80',
-        yellow: '#facc15',
-        blue: '#60a5fa',
-        magenta: '#c084fc',
-        cyan: '#22d3ee',
-        white: '#e4e4e7',
-        brightBlack: '#52525b',
-        brightRed: '#fca5a5',
-        brightGreen: '#86efac',
-        brightYellow: '#fde047',
-        brightBlue: '#93c5fd',
-        brightMagenta: '#d8b4fe',
-        brightCyan: '#67e8f9',
-        brightWhite: '#fafafa',
-      },
-      allowProposedApi: true,
-    });
+    (async () => {
+      // 1. Get music dir
+      let dir = '';
+      try {
+        dir = await Promise.race([
+          invoke<string>('downloader_get_music_dir'),
+          new Promise<string>((_, reject) => setTimeout(() => reject('timeout'), 2000)),
+        ]);
+      } catch { /* noop */ }
 
-    const fitAddon = new FitAddon();
-    term.loadAddon(fitAddon);
+      if (disposed) return;
+      if (!dir) { setStatus('no-dir'); return; }
+      setMusicDir(dir);
 
-    xtermRef.current = term;
-    fitAddonRef.current = fitAddon;
+      if (!containerRef.current) return;
 
-    term.open(terminalRef.current);
-    fitAddon.fit();
-
-    // Handle user input
-    term.onData((data) => {
-      if (isConnected) {
-        invoke('terminal_write', { id: terminalId, data });
+      // 2. Reuse existing session or create new one
+      const needsSpawn = !session?.alive;
+      if (!session || !session.alive) {
+        session = { id: `terminal-${Date.now()}`, dir, alive: false, buffer: [], bufferUnsub: null };
       }
-    });
+      const s = session;
+      sessionRef.current = s;
 
-    // Handle resize
-    const handleResize = () => {
-      fitAddon.fit();
-      if (isConnected) {
-        invoke('terminal_resize', {
-          id: terminalId,
-          cols: term.cols,
-          rows: term.rows,
+      // Stop the buffer-capture listener — we're taking over output rendering
+      s.bufferUnsub?.();
+      s.bufferUnsub = null;
+
+      if (disposed) return;
+      setStatus(needsSpawn ? 'starting' : 'connected');
+
+      // 3. Create xterm
+      const term = new Terminal({
+        cursorBlink: true,
+        cursorStyle: 'bar',
+        cursorWidth: 2,
+        fontFamily: '"JetBrains Mono", "Fira Code", "SF Mono", Menlo, monospace',
+        fontSize: 13,
+        lineHeight: 1.4,
+        letterSpacing: 0.3,
+        scrollback: 5000,
+        smoothScrollDuration: 80,
+        theme: {
+          background: '#08080a',
+          foreground: '#d4d4d8',
+          cursor: '#c4b5fd',
+          cursorAccent: '#08080a',
+          selectionBackground: '#7c3aed40',
+          selectionForeground: '#fafafa',
+          black: '#18181b',
+          red: '#fb7185',
+          green: '#6ee7b7',
+          yellow: '#fcd34d',
+          blue: '#93c5fd',
+          magenta: '#c4b5fd',
+          cyan: '#67e8f9',
+          white: '#d4d4d8',
+          brightBlack: '#71717a',
+          brightRed: '#fda4af',
+          brightGreen: '#a7f3d0',
+          brightYellow: '#fde68a',
+          brightBlue: '#bfdbfe',
+          brightMagenta: '#ddd6fe',
+          brightCyan: '#a5f3fc',
+          brightWhite: '#fafafa',
+        },
+        allowProposedApi: true,
+      });
+
+      const fit = new FitAddon();
+      term.loadAddon(fit);
+      term.open(containerRef.current);
+      try { term.loadAddon(new WebglAddon()); } catch { /* canvas fallback */ }
+      fit.fit();
+
+      xtermRef.current = term;
+      fitRef.current = fit;
+
+      // 4. Replay buffered output from while we were away
+      for (const chunk of s.buffer) {
+        term.write(chunk);
+      }
+      s.buffer.length = 0;
+
+      if (disposed) { term.dispose(); return; }
+
+      // 5. Wire live output → xterm
+      outputUnsub = await listen<string>(`terminal-output-${s.id}`, (e) => {
+        term.write(e.payload);
+      });
+
+      if (disposed) { outputUnsub(); term.dispose(); return; }
+
+      // 6. Wire exit
+      exitUnsub = await listen(`terminal-exit-${s.id}`, () => {
+        s.alive = false;
+        setStatus('ended');
+      });
+
+      if (disposed) { outputUnsub(); exitUnsub(); term.dispose(); return; }
+
+      // 7. Wire input
+      term.onData((data) => {
+        if (s.alive) {
+          invoke('terminal_write', { id: s.id, data });
+        }
+      });
+
+      // 8. Resize (RAF-batched)
+      resizeObs = new ResizeObserver(() => {
+        cancelAnimationFrame(resizeRaf);
+        resizeRaf = requestAnimationFrame(() => {
+          fit.fit();
+          if (s.alive) {
+            invoke('terminal_resize', { id: s.id, cols: term.cols, rows: term.rows });
+          }
+        });
+      });
+      resizeObs.observe(containerRef.current);
+
+      // 9. Spawn if needed
+      if (needsSpawn) {
+        try {
+          await invoke('terminal_spawn', { id: s.id, cwd: dir, cols: term.cols, rows: term.rows });
+          s.alive = true;
+          if (!disposed) setStatus('connected');
+
+          // Auto-launch claude
+          setTimeout(() => {
+            if (s.alive) invoke('terminal_write', { id: s.id, data: 'claude --continue\n' });
+          }, 400);
+        } catch (e) {
+          console.error('terminal_spawn failed:', e);
+          if (!disposed) setStatus('ended');
+        }
+      }
+    })();
+
+    return () => {
+      disposed = true;
+      cancelAnimationFrame(resizeRaf);
+      resizeObs?.disconnect();
+
+      // Tear down xterm UI
+      outputUnsub?.();
+      exitUnsub?.();
+      xtermRef.current?.dispose();
+      xtermRef.current = null;
+      fitRef.current = null;
+
+      // If process is still alive, start buffering output so nothing is lost
+      const s = session;
+      if (s?.alive) {
+        listen<string>(`terminal-output-${s.id}`, (e) => {
+          s.buffer.push(e.payload);
+          if (s.buffer.length > 5000) s.buffer.splice(0, 2500);
+        }).then((unsub) => {
+          // Only store if this is still the active session
+          if (session === s) {
+            s.bufferUnsub = unsub;
+          } else {
+            unsub();
+          }
         });
       }
     };
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
-    const resizeObserver = new ResizeObserver(handleResize);
-    resizeObserver.observe(terminalRef.current);
-
-    // Listen for terminal output
-    let unlistenOutput: (() => void) | null = null;
-    let unlistenExit: (() => void) | null = null;
-
-    (async () => {
-      unlistenOutput = await listen<string>(`terminal-output-${terminalId}`, (payload) => {
-        term.write(payload);
-      });
-
-      unlistenExit = await listen(`terminal-exit-${terminalId}`, () => {
-        term.write('\r\n\x1b[90m[Terminal session ended]\x1b[0m\r\n');
-        setIsConnected(false);
-      });
-    })();
-
-    // Spawn the terminal
-    spawnTerminal(cwd);
-
-    // Cleanup
-    return () => {
-      if (unlistenOutput) unlistenOutput();
-      if (unlistenExit) unlistenExit();
-      resizeObserver.disconnect();
-      invoke('terminal_kill', { id: terminalId });
-      term.dispose();
-    };
-  }, [terminalId, showConfig, cwd, spawnTerminal, isConnected]);
-
-  const handleSaveConfig = () => {
-    api.storage.set('cwd', cwd);
-    setShowConfig(false);
-  };
-
-  const handleRestart = async () => {
-    if (xtermRef.current) {
-      xtermRef.current.clear();
-      await invoke('terminal_kill', { id: terminalId });
-      setIsConnected(false);
-      setTimeout(() => {
-        spawnTerminal(cwd);
-      }, 100);
+  const handleRestart = useCallback(async () => {
+    // Kill old session completely
+    const old = session;
+    if (old) {
+      old.bufferUnsub?.();
+      old.bufferUnsub = null;
+      if (old.alive) {
+        old.alive = false;
+        await invoke('terminal_kill', { id: old.id });
+      }
+      session = null;
     }
-  };
 
-  if (showConfig) {
-    return (
-      <div className="pb-32">
-        <div className="mb-8">
-          <h2 className="text-[10px] font-bold tracking-[0.2em] text-white/30 uppercase mb-2">Plugin</h2>
-          <h1 className="text-4xl font-bold tracking-tight">Claude Terminal</h1>
-        </div>
+    const dir = musicDir;
+    if (!dir) return;
 
-        <div className="max-w-xl space-y-6">
-          <div className="bg-white/[0.03] border border-white/[0.06] rounded-2xl p-6">
-            <h3 className="text-sm font-semibold mb-4">Music Library Path</h3>
-            <p className="text-sm text-white/50 mb-4">
-              Set the path to your music library. The terminal will open in this directory,
-              making it easy to use Claude Code for library management tasks.
-            </p>
-            <input
-              type="text"
-              value={cwd}
-              onChange={(e) => setCwd(e.target.value)}
-              placeholder="/path/to/your/music/library"
-              className="w-full bg-black/40 border border-white/10 rounded-xl px-4 py-3 text-sm font-mono focus:outline-none focus:border-violet-500/50 placeholder:text-white/20"
-            />
-            <p className="text-xs text-white/30 mt-2">
-              Example: /home/user/Music or ~/Music
-            </p>
-          </div>
+    // Create fresh session
+    const s: Session = { id: `terminal-${Date.now()}`, dir, alive: false, buffer: [], bufferUnsub: null };
+    session = s;
+    sessionRef.current = s;
 
-          <div className="bg-violet-500/10 border border-violet-500/20 rounded-2xl p-6">
-            <h3 className="text-sm font-semibold mb-2 text-violet-300">About This Plugin</h3>
-            <p className="text-sm text-white/60 leading-relaxed">
-              This terminal plugin is designed for Claude Code integration. When you open it,
-              it automatically launches Claude Code in your music library directory, allowing
-              you to manage files, organize albums, fix metadata, and more using natural language.
-            </p>
-          </div>
+    setStatus('starting');
 
-          <button
-            onClick={handleSaveConfig}
-            className="w-full bg-violet-600 hover:bg-violet-500 text-white font-semibold py-3 px-6 rounded-xl transition-colors"
-          >
-            Open Terminal
-          </button>
-        </div>
-      </div>
-    );
-  }
+    const term = xtermRef.current;
+    if (!term) return;
+    term.clear();
+
+    // Re-wire output to existing xterm
+    const outputUnsub = await listen<string>(`terminal-output-${s.id}`, (e) => {
+      term.write(e.payload);
+    });
+    // Store so cleanup can find it
+    s.bufferUnsub = outputUnsub; // temporarily reuse field; cleanup will swap
+
+    const exitUnsub = await listen(`terminal-exit-${s.id}`, () => {
+      s.alive = false;
+      setStatus('ended');
+    });
+
+    const fit = fitRef.current;
+    if (fit) fit.fit();
+
+    try {
+      await invoke('terminal_spawn', { id: s.id, cwd: dir, cols: term.cols, rows: term.rows });
+      s.alive = true;
+      setStatus('connected');
+
+      setTimeout(() => {
+        if (s.alive) invoke('terminal_write', { id: s.id, data: 'claude --continue\n' });
+      }, 400);
+    } catch (e) {
+      console.error('restart spawn failed:', e);
+      setStatus('ended');
+      outputUnsub();
+      exitUnsub();
+    }
+  }, [musicDir]);
+
+  const showTerminal = status === 'starting' || status === 'connected' || status === 'ended';
+  const statusColor = status === 'connected' ? 'bg-emerald-400' : status === 'starting' ? 'bg-amber-400 animate-pulse' : 'bg-white/20';
+  const statusLabel = status === 'connected' ? 'Live' : status === 'starting' ? 'Starting' : 'Ended';
 
   return (
-    <div className="pb-32 h-full flex flex-col">
-      <div className="mb-4 flex items-center justify-between">
-        <div>
-          <h2 className="text-[10px] font-bold tracking-[0.2em] text-white/30 uppercase mb-1">Plugin</h2>
-          <h1 className="text-2xl font-bold tracking-tight">Claude Terminal</h1>
+    <div className="flex flex-col gap-3" style={{ height: 'calc(100vh - 200px)' }}>
+      {status === 'loading' && (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="flex items-center gap-3">
+            <div className="w-1.5 h-1.5 rounded-full bg-violet-400 animate-pulse" />
+            <span className="text-white/30 text-sm tracking-wide">Loading</span>
+          </div>
         </div>
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1.5 text-xs ${isConnected ? 'text-emerald-400' : 'text-white/30'}`}>
-            <span className={`w-1.5 h-1.5 rounded-full ${isConnected ? 'bg-emerald-400' : 'bg-white/30'}`} />
-            {isConnected ? 'Connected' : 'Disconnected'}
-          </span>
-          <button
-            onClick={handleRestart}
-            className="px-3 py-1.5 text-xs bg-white/5 hover:bg-white/10 rounded-lg transition-colors"
-          >
-            Restart
-          </button>
-          <button
-            onClick={() => setShowConfig(true)}
-            className="px-3 py-1.5 text-xs bg-white/5 hover:bg-white/10 rounded-lg transition-colors"
-          >
-            Settings
-          </button>
-        </div>
-      </div>
+      )}
 
-      <div className="text-xs text-white/40 mb-3 font-mono">
-        {cwd || 'No directory set'}
-      </div>
+      {status === 'no-dir' && (
+        <div className="flex-1 flex items-center justify-center">
+          <div className="max-w-sm text-center space-y-4">
+            <div className="w-12 h-12 mx-auto rounded-2xl bg-violet-500/10 flex items-center justify-center">
+              <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" className="text-violet-400">
+                <path d="M3 7v10a2 2 0 002 2h14a2 2 0 002-2V9a2 2 0 00-2-2h-6l-2-2H5a2 2 0 00-2 2z" />
+              </svg>
+            </div>
+            <div>
+              <p className="text-white/70 text-sm font-medium mb-1">No music directory</p>
+              <p className="text-white/30 text-xs leading-relaxed">
+                Set your library path in Settings &rarr; Downloads first.
+              </p>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showTerminal && (
+        <div className="flex items-center justify-between shrink-0">
+          <div className="flex items-center gap-3">
+            <div className="w-8 h-8 rounded-lg bg-violet-500/15 flex items-center justify-center">
+              <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="text-violet-400">
+                <polyline points="4 17 10 11 4 5" />
+                <line x1="12" y1="19" x2="20" y2="19" />
+              </svg>
+            </div>
+            <div>
+              <h1 className="text-sm font-semibold tracking-tight text-white/90">Claude</h1>
+              <p className="text-[11px] text-white/30 font-mono truncate max-w-[300px]">{musicDir}</p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-3">
+            <span className="inline-flex items-center gap-1.5 text-[11px] text-white/40">
+              <span className={`w-1.5 h-1.5 rounded-full ${statusColor}`} />
+              {statusLabel}
+            </span>
+            <button
+              onClick={handleRestart}
+              className="px-2.5 py-1 text-[11px] text-white/40 hover:text-white/80 bg-white/[0.04] hover:bg-white/[0.08] rounded-lg transition-colors"
+            >
+              Restart
+            </button>
+          </div>
+        </div>
+      )}
 
       <div
-        ref={terminalRef}
-        className="flex-1 min-h-[500px] bg-[#0a0a0a] rounded-xl overflow-hidden border border-white/[0.06]"
-        style={{ padding: '12px' }}
+        ref={containerRef}
+        className={`terminal-container flex-1 min-h-0 rounded-xl overflow-hidden ${showTerminal ? '' : 'hidden'}`}
+        style={{ padding: '14px 16px' }}
       />
     </div>
   );

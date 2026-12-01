@@ -1,0 +1,45 @@
+{
+  "created": "2026-11-27T00:00:00.000Z",
+  "count": 3,
+  "offset": 0,
+  "recordings": [
+    {
+      "id": "rec-live",
+      "score": 100,
+      "title": "Glass Harbour",
+      "length": 301000,
+      "disambiguation": "live, 2019-08-02: Brixton Academy",
+      "artist-credit": [{ "name": "The Paper Lanterns", "joinphrase": "", "artist": { "id": "art-lanterns", "name": "The Paper Lanterns", "sort-name": "Paper Lanterns, The" } }],
+      "releases": [
+        { "id": "rel-live", "title": "Live at Brixton", "status": "Official", "date": "2020-03-01", "country": "GB",
+          "release-group": { "id": "rg-live", "title": "Live at Brixton", "primary-type": "Album", "secondary-types": ["Live"] } }
+      ]
+    },
+    {
+      "id": "rec-studio",
+      "score": 98,
+      "title": "Glass Harbour",
+      "length": 244000,
+      "artist-credit": [
+        { "name": "The Paper Lanterns", "joinphrase": " feat. ", "artist": { "id": "art-lanterns", "name": "The Paper Lanterns" } },
+        { "name": "Mira Vale", "joinphrase": "", "artist": { "id": "art-mira", "name": "Mira Vale" } }
+      ],
+      "releases": [
+        { "id": "rel-best", "title": "The Best of The Paper Lanterns", "status": "Official", "date": "2015-05-01", "country": "XE",
+          "release-group": { "id": "rg-best", "title": "The Best of The Paper Lanterns", "primary-type": "Album", "secondary-types": ["Compilation"] } },
+        { "id": "rel-us", "title": "Low Tide Hymns", "status": "Official", "date": "2009-11-03", "country": "US",
+          "release-group": { "id": "rg-lowtide", "title": "Low Tide Hymns", "primary-type": "Album" } },
+        { "id": "rel-uk", "title": "Low Tide Hymns", "status": "Official", "date": "2009-10-12", "country": "GB",
+          "release-group": { "id": "rg-lowtide", "title": "Low Tide Hymns", "primary-type": "Album" } }
+      ]
+    },
+    {
+      "id": "rec-cover",
+      "score": 90,
+      "title": "Glass Harbour",
+      "length": 240000,
+      "artist-credit": [{ "name": "Somebody Else", "joinphrase": "", "artist": { "id": "art-other", "name": "Somebody Else" } }],
+      "releases": []
+    }
+  ]
+}

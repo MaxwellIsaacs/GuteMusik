@@ -1,8 +1,9 @@
 import React from 'react';
-import { Plus } from '@phosphor-icons/react';
+import { Plus, SpotifyLogo } from '@phosphor-icons/react';
 import { ChromeIcon, ChromeIconName } from './ChromeIcon';
 import { ViewState, PluginDefinition } from '../types';
 import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
 
 interface SidebarProps {
   activeTab: ViewState;
@@ -64,10 +65,19 @@ const PluginNavItem: React.FC<{
 
 export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onNavigate, onNewPlaylist, plugins = [], collapsed, onToggleCollapse }) => {
   const { state } = useServer();
+  const { hasSpotify, spotify } = useLibrary();
 
   const getServerDisplayName = () => {
     if (!state.serverUrl) return 'Disconnected';
     try { return new URL(state.serverUrl).host; } catch { return state.serverUrl; }
+  };
+
+  const getSpotifyDisplayName = () => {
+    if (spotify.status === 'checking') return 'Checking...';
+    if (spotify.status === 'signing-in') return 'Signing in...';
+    if (!hasSpotify) return 'Disconnected';
+    if (spotify.needsRelogin) return 'Reconnect needed';
+    return spotify.user ?? 'Connected';
   };
 
   return (
@@ -77,7 +87,23 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onNavigate, onNewPl
       onDoubleClick={onToggleCollapse}
     >
       {/* Spacer for native traffic lights (macOS overlay titlebar) */}
-      <div data-tauri-drag-region className="h-10 mb-4 select-none" />
+      <div data-tauri-drag-region className="h-10 mb-2 select-none" />
+
+      <div
+        data-tauri-drag-region
+        className={`flex items-center mb-4 select-none ${collapsed ? 'justify-center px-3' : 'gap-3 pl-4'}`}
+      >
+        {/* The logo is Home (Discover). Never highlighted: on Home, no nav item is lit. */}
+        <button
+          onClick={(e) => { e.stopPropagation(); onNavigate('Discover'); }}
+          onDoubleClick={(e) => e.stopPropagation()}
+          title="Home"
+          className={`flex items-center rounded-lg text-white/90 hover:text-white transition-colors ${collapsed ? '' : 'gap-3'}`}
+        >
+          <img src="/logo.png" alt="GuteMusik" className="w-8 h-8 rounded-lg flex-shrink-0" draggable={false} />
+          {!collapsed && <span className="font-medium tracking-tight">GuteMusik</span>}
+        </button>
+      </div>
 
       <nav className={`flex flex-col gap-2 flex-1 ${collapsed ? 'px-3' : 'pl-4'}`}>
         <NavItem label="Library" iconName="music-note" active={activeTab === 'Library'} collapsed={collapsed} onClick={() => onNavigate('Library')} />
@@ -115,15 +141,20 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onNavigate, onNewPl
       <div className="px-2">
         <button
           onClick={(e) => { e.stopPropagation(); onNavigate('Settings'); }}
-          title={collapsed ? `Navidrome – ${getServerDisplayName()}` : undefined}
+          title={collapsed ? `Navidrome – ${getServerDisplayName()}\nSpotify – ${getSpotifyDisplayName()}` : undefined}
           className={`w-full flex items-center p-3 rounded-xl transition-colors border border-transparent group
             ${collapsed ? 'justify-center' : 'gap-3'}
             ${activeTab === 'Settings' ? 'bg-white/10' : 'hover:bg-white/5 hover:border-white/5'}
           `}
         >
-          <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold relative flex-shrink-0 ${state.isConnected ? 'bg-purple-500 text-black' : 'bg-red-500 text-white'}`}>
-            ND
-            <div className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-black ${state.isConnected ? 'bg-purple-400' : 'bg-red-400'}`} />
+          <div className={`flex flex-shrink-0 ${collapsed ? 'flex-col gap-1.5' : 'gap-1.5'}`}>
+            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold relative flex-shrink-0 ${state.isConnected ? 'bg-purple-500 text-black' : 'bg-red-500 text-white'}`}>
+              ND
+              <div className={`absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full border-2 border-black ${state.isConnected ? 'bg-purple-400' : 'bg-red-400'}`} />
+            </div>
+            <div className={`w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold flex-shrink-0 ${hasSpotify ? 'bg-purple-500 text-black' : 'bg-white/10 text-white/50'} ${spotify.needsRelogin ? 'ring-2 ring-amber-400' : ''}`}>
+              <SpotifyLogo size={18} weight="fill" />
+            </div>
           </div>
           {!collapsed && (
             <>
@@ -131,6 +162,9 @@ export const Sidebar: React.FC<SidebarProps> = ({ activeTab, onNavigate, onNewPl
                 <div className="text-xs font-bold text-white truncate">Navidrome</div>
                 <div className={`text-[10px] font-mono truncate ${state.isConnected ? 'text-white/40 group-hover:text-purple-400' : 'text-red-400'}`}>
                   {getServerDisplayName()}
+                </div>
+                <div className={`text-[10px] font-mono truncate ${spotify.needsRelogin ? 'text-amber-400' : hasSpotify ? 'text-white/40 group-hover:text-purple-400' : 'text-white/30'}`}>
+                  Spotify – {getSpotifyDisplayName()}
                 </div>
               </div>
               <div className="ml-auto opacity-0 group-hover:opacity-100 transition-opacity">

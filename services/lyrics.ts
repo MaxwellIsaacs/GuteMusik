@@ -96,7 +96,7 @@ async function fetchFromLrclib(
   duration?: number
 ): Promise<LyricsResult | null> {
   // Try search endpoint first - it's more forgiving with artist/title variations
-  const searchResult = await searchLrclib(artist, title);
+  const searchResult = await searchLrclib(artist, title, duration);
   if (searchResult) {
     return searchResult;
   }
@@ -158,21 +158,74 @@ async function fetchFromLrclib(
   }
 }
 
-// Search LRCLIB - more forgiving than exact match
-async function searchLrclib(artist: string, title: string): Promise<LyricsResult | null> {
-  try {
-    // Clean up artist/title - remove featuring artists, parenthetical info, etc.
-    const cleanTitle = title
-      .replace(/\s*\(.*?\)\s*/g, '') // Remove (feat. X), (Remastered), etc.
-      .replace(/\s*\[.*?\]\s*/g, '') // Remove [Explicit], etc.
-      .replace(/\s*-\s*.*$/, '')     // Remove "- Single Version" etc.
-      .trim();
+/** Title without "(feat. X)", "[Explicit]", "- 2011 Remaster" and the like: what lyric sites index. */
+export function cleanLyricsTitle(title: string): string {
+  const cleaned = title
+    .replace(/\s*\(.*?\)\s*/g, ' ') // (feat. X), (Remastered), etc.
+    .replace(/\s*\[.*?\]\s*/g, ' ') // [Explicit], etc.
+    .replace(/\s+-\s+.*$/, '')       // "- Single Version" etc.
+    .replace(/\s+/g, ' ')
+    .trim();
+  return cleaned || title.trim();
+}
 
-    const cleanArtist = artist
-      .replace(/\s*&\s*.*$/, '')     // Remove "& Other Artist"
-      .replace(/\s*,\s*.*$/, '')     // Remove ", Other Artist"
-      .replace(/\s*feat\.?\s*.*$/i, '') // Remove "feat. X"
-      .trim();
+/** The first credited artist out of "A & B", "A, B", "A feat. B". */
+export function cleanLyricsArtist(artist: string): string {
+  const cleaned = artist
+    .replace(/\s*&\s*.*$/, '')
+    .replace(/\s*,\s*.*$/, '')
+    .replace(/\s*;\s*.*$/, '')
+    .replace(/\s+(?:feat\.?|ft\.|featuring)\s+.*$/i, '')
+    .trim();
+  return cleaned || artist.trim();
+}
+
+/** Lookup terms for a track from either source: the first credited artist, not the joined display string. */
+export function lyricsQueryFor(track: { title: string; artist: string; artists?: { name: string }[] }): { artist: string; title: string } {
+  const first = track.artists?.[0]?.name?.trim();
+  return { artist: first || cleanLyricsArtist(track.artist), title: track.title };
+}
+
+const fold = (s: string) => s.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  .replace(/&/g, 'and').replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+
+/**
+ * Best LRCLIB search hit: same title and artist (folded) over a loose hit,
+ * duration within 3 s over a different cut, synced over plain. Falls back to
+ * the old rule (first synced, else first) when nothing matches by name, since
+ * LRCLIB's own ranking is usually right for odd spellings.
+ */
+export function pickLrclibMatch<T extends Pick<LrclibResponse, 'trackName' | 'artistName' | 'duration' | 'syncedLyrics'> & { instrumental?: boolean }>(
+  results: T[], artist: string, title: string, duration?: number,
+): T | null {
+  if (results.length === 0) return null;
+  const t = fold(cleanLyricsTitle(title));
+  const a = fold(artist);
+  const score = (r: T) => {
+    let s = 0;
+    const rt = fold(cleanLyricsTitle(r.trackName || ''));
+    const ra = fold(r.artistName || '');
+    if (rt === t) s += 4; else if (rt.includes(t) || t.includes(rt)) s += 1;
+    if (ra === a) s += 3; else if (ra.includes(a) || a.includes(ra)) s += 1;
+    if (duration && duration > 0 && r.duration && Math.abs(r.duration - duration) <= 3) s += 2;
+    if (r.syncedLyrics) s += 1;
+    return s;
+  };
+  let best: T | null = null;
+  let bestScore = -1;
+  for (const r of results) {
+    const s = score(r);
+    if (s > bestScore) { best = r; bestScore = s; }
+  }
+  if (bestScore >= 5) return best;
+  return results.find(r => r.syncedLyrics) || results[0];
+}
+
+// Search LRCLIB - more forgiving than exact match
+async function searchLrclib(artist: string, title: string, duration?: number): Promise<LyricsResult | null> {
+  try {
+    const cleanTitle = cleanLyricsTitle(title);
+    const cleanArtist = cleanLyricsArtist(artist);
 
     const query = `${cleanArtist} ${cleanTitle}`;
     console.log('LRCLIB search query:', query);
@@ -191,9 +244,8 @@ async function searchLrclib(artist: string, title: string): Promise<LyricsResult
 
     if (!results || results.length === 0) return null;
 
-    // Find best match - prefer one with synced lyrics
-    const matchWithSynced = results.find(r => r.syncedLyrics);
-    const match = matchWithSynced || results[0];
+    const match = pickLrclibMatch(results, cleanArtist, cleanTitle, duration);
+    if (!match) return null;
 
     if (match.instrumental) {
       return {
@@ -298,6 +350,9 @@ export interface LyricsFetchOptions {
 
 // In-memory lyrics cache — keyed by trackId, lives until the track changes
 const lyricsCache = new Map<string, LyricsResult | null>();
+// Lookups in flight, so two views opening the same track (full-screen player
+// and the Lyrics page) share one round trip.
+const inflight = new Map<string, Promise<LyricsResult | null>>();
 
 /** Clear cached lyrics for all tracks except the given one */
 export function prunelyricsCacheExcept(currentTrackId?: string) {
@@ -318,7 +373,23 @@ export function prunelyricsCacheExcept(currentTrackId?: string) {
  * 2. Navidrome server (if fetcher provided)
  * 3. LRCLIB API
  */
-export async function fetchLyrics(options: LyricsFetchOptions): Promise<LyricsResult | null> {
+export function fetchLyrics(options: LyricsFetchOptions): Promise<LyricsResult | null> {
+  const { trackId } = options;
+  if (!trackId) return fetchLyricsUncached(options);
+  if (lyricsCache.has(trackId)) return Promise.resolve(lyricsCache.get(trackId)!);
+  const pending = inflight.get(trackId);
+  if (pending) return pending;
+  const p = fetchLyricsUncached(options).finally(() => { inflight.delete(trackId); });
+  inflight.set(trackId, p);
+  return p;
+}
+
+/** The value already cached for `trackId` (`null` = looked up, nothing found), or `undefined` if not looked up. */
+export function cachedLyrics(trackId: string): LyricsResult | null | undefined {
+  return lyricsCache.has(trackId) ? lyricsCache.get(trackId)! : undefined;
+}
+
+async function fetchLyricsUncached(options: LyricsFetchOptions): Promise<LyricsResult | null> {
   const { artist, title, album, duration, trackId, navidromeFetcher } = options;
 
   // Return cached result if available
@@ -392,4 +463,39 @@ export function findActiveLyricIndex(
     const timePerLine = duration / lyrics.length;
     return Math.min(Math.floor(currentTime / timePerLine), lyrics.length - 1);
   }
+}
+
+/**
+ * Index of the line playing at `time` in time-sorted synced lyrics: the last
+ * line that has started, or -1 before the first one (the intro). Binary search.
+ */
+export function activeLineIndex(lyrics: SyncedLyric[], time: number): number {
+  let lo = 0;
+  let hi = lyrics.length - 1;
+  let found = -1;
+  while (lo <= hi) {
+    const mid = (lo + hi) >> 1;
+    if (lyrics[mid].time <= time) { found = mid; lo = mid + 1; } else hi = mid - 1;
+  }
+  return found;
+}
+
+/** Start time of the first line after `index` that starts later than it, or null at the end. */
+export function nextLineTime(lyrics: SyncedLyric[], index: number): number | null {
+  const from = index < 0 ? -Infinity : lyrics[index].time;
+  for (let i = Math.max(0, index + 1); i < lyrics.length; i++) {
+    if (lyrics[i].time > from) return lyrics[i].time;
+  }
+  return null;
+}
+
+/** "LRCLIB · synced", "Server · plain". */
+export function lyricsSourceLabel(result: Pick<LyricsResult, 'source' | 'isSynced'>): string {
+  return `${result.source === 'lrclib' ? 'LRCLIB' : 'Server'} · ${result.isSynced ? 'synced' : 'plain'}`;
+}
+
+/** Test hook. */
+export function clearLyricsCache(): void {
+  lyricsCache.clear();
+  inflight.clear();
 }

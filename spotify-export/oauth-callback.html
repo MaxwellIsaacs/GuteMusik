@@ -1,0 +1,25 @@
+<!DOCTYPE html>
+<html>
+<head><title>Spotify Auth</title></head>
+<body>
+<p>Authenticating...</p>
+<script>
+  const params = new URLSearchParams(window.location.search);
+  const code = params.get('code');
+  const error = params.get('error');
+
+  if (window.opener) {
+    window.opener.postMessage({
+      type: 'spotify-oauth-callback',
+      code: code,
+      error: error,
+    }, '*');
+    window.close();
+  } else {
+    document.body.textContent = code
+      ? 'Authenticated! You can close this window.'
+      : 'Authentication failed: ' + (error || 'unknown error');
+  }
+</script>
+</body>
+</html>

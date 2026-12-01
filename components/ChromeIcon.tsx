@@ -3,7 +3,8 @@ import React from 'react';
 /**
  * Chrome-style metallic icon component.
  * Renders PNG icons from the sized icon directories (32x32, 64x64, etc.)
- * Size directories: 32x32, 64x64, 128x128, 256x256, 512x512
+ * Size directories: 32x32, 64x64, 128x128 (the largest icon is 34 px, so 128
+ * covers 3x DPR; the 256/512 sets were 7 MB of bundle that was never requested).
  */
 
 // Map of available chrome icon names
@@ -22,9 +23,7 @@ function pickDir(size: number): string {
   const needed = size * dpr;
   if (needed <= 32) return '32x32';
   if (needed <= 64) return '64x64';
-  if (needed <= 128) return '128x128';
-  if (needed <= 256) return '256x256';
-  return '512x512';
+  return '128x128';
 }
 
 interface ChromeIconProps {

@@ -1,13 +1,18 @@
 import React, { useEffect, useState, useRef } from 'react';
-import { CircleNotch, CloudSlash, SpeakerHigh } from '@phosphor-icons/react';
+import { NowPlayingBars } from '../components/NowPlayingBars';
+import { CircleNotch, CloudSlash, SpeakerHigh, Check, Plus } from '@phosphor-icons/react';
 import { ChromeIcon } from '../components/ChromeIcon';
-import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
 import { useAudio } from '../context/AudioContext';
 import { Track, Album } from '../types';
-import { ArtistLink } from '../components/ArtistLink';
+import { ArtistLink, TrackArtists } from '../components/ArtistLink';
 import { useAlbumInfo } from '../hooks/useAlbumInfo';
 import { SourceBadge } from '../components/SourceBadge';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
+import { coverAt } from '../utils/imageSize';
+import { SourceDot } from '../components/SourceDot';
+import { sourceOfId } from '../services/library/ids';
+import { isSpotifyAlbumId, saveButtonLabel, toggleAlbumSave } from '../services/library/albumSave';
 
 interface AlbumViewProps {
   albumId?: string;
@@ -18,7 +23,10 @@ interface AlbumViewProps {
 }
 
 export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNavigateToArtist, onContextMenu, onToast }) => {
-  const { state, api, albums, toggleStar } = useServer();
+  const { hasAnySource, hasNavidrome, hasSpotify, getAlbum, albums, toggleStar, setAlbumSaved } = useLibrary();
+  const [isSaving, setIsSaving] = useState(false);
+  // Only fetch once the id's own source is connected (avoids a spurious error toast while Spotify status is still being checked).
+  const albumSourceReady = !!albumId && (sourceOfId(albumId) === 'spotify' ? hasSpotify : hasNavidrome);
   const { state: audioState } = useAudio();
   const [albumTracks, setAlbumTracks] = useState<Track[]>([]);
   const [isLoadingTracks, setIsLoadingTracks] = useState(false);
@@ -36,9 +44,12 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
   // );
 
   useEffect(() => {
-    if (albumId && api) {
+    if (albumId && albumSourceReady) {
       setIsLoadingTracks(true);
-      api.getAlbum(albumId)
+      // New album: drop the previous detail so the hero comes from the list entry for this id.
+      setSelectedAlbum(prev => (prev && prev.id === albumId ? prev : null));
+      setAlbumTracks([]);
+      getAlbum(albumId)
         .then(data => {
           setSelectedAlbum(data.album);
           setAlbumTracks(data.tracks);
@@ -52,14 +63,14 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
       setAlbumTracks([]);
       setSelectedAlbum(null);
     }
-  }, [albumId, api, onToast]);
+  }, [albumId, albumSourceReady, getAlbum, onToast]);
 
-  if (!state.isConnected) {
+  if (!hasAnySource) {
     return (
       <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
         <CloudSlash size={64} weight="light" className="text-white/20 mb-6" />
         <h2 className="text-2xl font-bold text-white/60 mb-2">Not Connected</h2>
-        <p className="text-white/40 text-sm">Go to Settings to connect to your Navidrome server.</p>
+        <p className="text-white/40 text-sm">Connect Navidrome or Spotify in Settings.</p>
       </div>
     );
   }
@@ -72,9 +83,10 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
     );
   }
 
+  // Hero from the cached list entry at once; the track list fills in behind it.
   const album = selectedAlbum || albums.find(a => a.id === albumId);
 
-  if (isLoadingTracks) {
+  if (isLoadingTracks && !album) {
     return (
       <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
         <CircleNotch size={48} weight="light" className="text-white/40 animate-spin mb-4" />
@@ -109,9 +121,10 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
           <div className="flex-shrink-0 album-art-enter">
             <div className="w-64 h-64 lg:w-80 lg:h-80 xl:w-96 xl:h-96 overflow-hidden shadow-2xl shadow-black/50 relative group">
               <img
-                src={album.cover}
+                src={coverAt(album.cover, 384)}
                 className="w-full h-full object-cover"
                 alt={album.title}
+                decoding="async"
                 onError={(e) => {
                   (e.target as HTMLImageElement).src = PLACEHOLDER_COVER;
                 }}
@@ -132,6 +145,7 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
           <div className="flex-1 min-w-0 pt-4 lg:pt-8 album-info-enter">
             {/* Tiny metadata crumbs */}
             <div className="flex items-center gap-2.5 mb-5 flex-wrap">
+              <SourceDot source={album.source ?? sourceOfId(album.id)} alternates={album.alternates} />
               {album.year && (
                 <span className="text-[11px] font-mono tracking-wide text-white/35">{album.year}</span>
               )}
@@ -154,7 +168,7 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
             {/* Title */}
             <h1
               className="text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-light text-white leading-[0.95] tracking-tight mb-4 max-w-2xl"
-              style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+              style={{ fontFamily: 'var(--font-serif)' }}
             >
               {album.title}
             </h1>
@@ -172,6 +186,8 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
               >
                 <ChromeIcon name="play" size={22} />
               </button>
+              {/* Spotify: saving the album is the like, so the save toggle below replaces the heart. */}
+              {!isSpotifyAlbumId(album.id) && (
               <button
                 onClick={async () => {
                   if (!album) return;
@@ -188,12 +204,37 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
               >
                 <ChromeIcon name="heart" size={22} />
               </button>
+              )}
+              {isSpotifyAlbumId(album.id) ? (
+                <button
+                  disabled={isSaving}
+                  aria-pressed={!!album.liked}
+                  title={album.liked ? 'Remove from your library' : 'Add to your library'}
+                  onClick={async () => {
+                    const saved = !!album.liked;
+                    setIsSaving(true);
+                    setSelectedAlbum(prev => ({ ...(prev ?? album), liked: !saved }));
+                    const now = await toggleAlbumSave(album, saved, setAlbumSaved, onToast);
+                    setSelectedAlbum(prev => (prev && prev.id === album.id ? { ...prev, liked: now } : prev));
+                    setIsSaving(false);
+                  }}
+                  className={`flex items-center gap-2 px-4 py-1.5 rounded-full border text-[11px] uppercase tracking-[0.18em] transition-colors duration-300 disabled:opacity-60 ${
+                    album.liked
+                      ? 'border-purple-400/50 text-purple-300 bg-purple-500/10 hover:border-purple-400 hover:text-purple-200'
+                      : 'border-white/15 text-white/50 hover:border-purple-400/60 hover:text-white'
+                  }`}
+                >
+                  {album.liked ? <Check size={14} weight="bold" /> : <Plus size={14} weight="bold" />}
+                  {saveButtonLabel(!!album.liked)}
+                </button>
+              ) : (
               <button
                 onClick={() => onToast("Downloading Album...")}
                 className="flex items-center justify-center text-white/50 hover:text-white transition-colors duration-300"
               >
                 <ChromeIcon name="download" size={22} />
               </button>
+              )}
             </div>
 
             {/* Toggled off for now
@@ -201,7 +242,7 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
               <div className="max-w-lg">
                 <p
                   className="text-sm text-white/35 leading-relaxed line-clamp-3 mb-3"
-                  style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                  style={{ fontFamily: 'var(--font-serif)' }}
                 >
                   {albumInfo.descriptionSummary}
                 </p>
@@ -252,11 +293,7 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
                   <span className="w-10 flex-shrink-0 flex items-center justify-center">
                     {isCurrentTrack ? (
                       isPlaying ? (
-                        <span className="flex gap-[3px] items-end h-4">
-                          <span className="w-[3px] bg-purple-500 rounded-full animate-[bounce_1s_infinite]" style={{ height: '55%' }} />
-                          <span className="w-[3px] bg-purple-500 rounded-full animate-[bounce_1.2s_infinite]" style={{ height: '100%' }} />
-                          <span className="w-[3px] bg-purple-500 rounded-full animate-[bounce_0.8s_infinite]" style={{ height: '35%' }} />
-                        </span>
+                        <NowPlayingBars barClassName="bg-purple-500" />
                       ) : (
                         <ChromeIcon name="pause" size={14} />
                       )
@@ -278,7 +315,7 @@ export const AlbumView: React.FC<AlbumViewProps> = ({ albumId, onPlayTrack, onNa
                     </p>
                     {track.artist !== album.artist && (
                       <p className="text-[11px] text-white/25 mt-0.5 truncate">
-                        <ArtistLink artistName={track.artist} artistId={track.artistId} onNavigate={onNavigateToArtist} />
+                        <TrackArtists track={track} onNavigate={onNavigateToArtist} />
                       </p>
                     )}
                   </div>

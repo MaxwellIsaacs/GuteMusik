@@ -1,0 +1,39 @@
+{
+  "href": "https://api.spotify.com/v1/artists/0gxyHStUsqpMadRV0Di1Qt/albums?include_groups=album,single,appears_on,compilation&offset=0&limit=50",
+  "limit": 50,
+  "offset": 0,
+  "total": 5,
+  "next": null,
+  "items": [
+    {
+      "id": "6N9PS4QXF1D0OWPk0Sxtb4", "uri": "spotify:album:6N9PS4QXF1D0OWPk0Sxtb4",
+      "album_type": "album", "album_group": "album",
+      "name": "Whenever You Need Somebody", "release_date": "1987-11-12", "total_tracks": 10, "images": [],
+      "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }]
+    },
+    {
+      "id": "5single0000000000000005", "uri": "spotify:album:5single0000000000000005",
+      "album_type": "single", "album_group": "single",
+      "name": "Never Gonna Give You Up", "release_date": "1987", "total_tracks": 2, "images": [],
+      "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }]
+    },
+    {
+      "id": "5ep0000000000000000005", "uri": "spotify:album:5ep0000000000000000005",
+      "album_type": "single", "album_group": "single",
+      "name": "Live EP", "release_date": "2019-03-01", "total_tracks": 5, "images": [],
+      "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }]
+    },
+    {
+      "id": "5hits000000000000000005", "uri": "spotify:album:5hits000000000000000005",
+      "album_type": "compilation", "album_group": "compilation",
+      "name": "Greatest Hits", "release_date": "2002", "total_tracks": 16, "images": [],
+      "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }]
+    },
+    {
+      "id": "5feat000000000000000005", "uri": "spotify:album:5feat000000000000000005",
+      "album_type": "album", "album_group": "appears_on",
+      "name": "Now That's What I Call Music 10", "release_date": "1987", "total_tracks": 30, "images": [],
+      "artists": [{ "id": "0LyfQWJT6nXafLPZqxe9Of", "uri": "spotify:artist:0LyfQWJT6nXafLPZqxe9Of", "name": "Various Artists" }]
+    }
+  ]
+}

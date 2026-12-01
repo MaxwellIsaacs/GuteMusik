@@ -2,6 +2,7 @@
   "name": "gutemusik",
   "private": true,
   "version": "0.1.0-alpha",
+  "license": "GPL-3.0-or-later",
   "type": "module",
   "scripts": {
     "dev": "vite",
@@ -10,14 +11,17 @@
     "tauri": "tauri",
     "tauri:dev": "tauri dev",
     "tauri:build": "tauri build",
-    "test": "vitest run"
+    "test": "vitest run",
+    "plugin:new": "node scripts/plugin.mjs new",
+    "plugin:build": "node scripts/plugin.mjs build"
   },
   "dependencies": {
-    "@erggoed/ui": "workspace:*",
     "@phosphor-icons/react": "2.1.0",
     "@tauri-apps/plugin-shell": "^2.3.5",
+    "@tauri-apps/plugin-store": "^2.4.2",
     "@types/three": "^0.182.0",
     "@xterm/addon-fit": "^0.11.0",
+    "@xterm/addon-webgl": "^0.19.0",
     "@xterm/xterm": "^6.0.0",
     "jszip": "^3.10.1",
     "react": "^19.2.4",
@@ -25,16 +29,18 @@
     "three": "^0.182.0"
   },
   "devDependencies": {
-    "vitest": "^3.2.1",
     "@tailwindcss/vite": "^4.1.18",
     "@tauri-apps/api": "^2.10.1",
     "@tauri-apps/cli": "^2.10.0",
     "@types/node": "^22.14.0",
+    "@types/react": "^19.3.1",
+    "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^5.0.0",
     "autoprefixer": "^10.4.24",
     "postcss": "^8.5.6",
     "tailwindcss": "^4.1.18",
     "typescript": "~5.8.2",
-    "vite": "^6.2.0"
+    "vite": "^6.2.0",
+    "vitest": "^3.2.1"
   }
 }

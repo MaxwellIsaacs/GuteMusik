@@ -1,13 +1,104 @@
 import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { CaretDown, ChatTeardropText } from '@phosphor-icons/react';
 import { ChromeIcon } from './ChromeIcon';
-import { useAudio } from '../context/AudioContext';
+import { useAudio, useAudioProgress, useAudioProgressRef } from '../context/AudioContext';
 import { useServer } from '../context/ServerContext';
-import { formatTime } from '@erggoed/ui';
+import { useLibrary } from '../context/LibraryContext';
+import { formatTime } from '../utils/formatTime';
 import { AlbumArt } from './AlbumArt';
-import { ArtistLink } from './ArtistLink';
+import { TrackArtists } from './ArtistLink';
 import { fetchLyrics, findActiveLyricIndex, SyncedLyric } from '../services/lyrics';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
+import { coverAt } from '../utils/imageSize';
+import { useProgressSweep } from '../hooks/useGlidingProgress';
+
+// ─── 4 Hz subscribers, kept tiny so the rest of the player never re-renders on a tick ───
+
+// Parent must be `container-type: inline-size` so the thumb can ride on cqw.
+const Scrubber: React.FC<{ dragging: boolean }> = ({ dragging }) => {
+    const fill = useRef<HTMLDivElement>(null);
+    const thumb = useRef<HTMLDivElement>(null);
+    useProgressSweep([
+        { ref: fill, transform: p => `scaleX(${p})` },
+        { ref: thumb, transform: p => `translate(calc(${p * 100}cqw - 6px), -50%)${dragging ? ' scale(1.25)' : ''}` },
+    ], dragging);
+    return (
+        <>
+            <div ref={fill} className="absolute inset-y-0 left-0 w-full origin-left bg-neutral-800 rounded-full will-change-transform" />
+            <div
+                ref={thumb}
+                className={`absolute top-1/2 left-0 w-3 h-3 bg-neutral-900 rounded-full shadow-lg transition-opacity will-change-transform ${
+                    dragging ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'
+                }`}
+            />
+        </>
+    );
+};
+
+const Times: React.FC = () => {
+    const { currentTime, duration } = useAudioProgress();
+    return (
+        <div className="flex justify-between mt-1.5 text-[11px] font-mono text-neutral-400">
+            <span>{formatTime(currentTime)}</span>
+            <span>{formatTime(duration)}</span>
+        </div>
+    );
+};
+
+/** Which lyric line is active; re-checks at most every 300 ms (lyrics don't change faster). */
+function useActiveLyric(lyrics: SyncedLyric[], isSynced: boolean): number {
+    const { currentTime, duration } = useAudioProgress();
+    const [index, setIndex] = useState(0);
+    const lastCheck = useRef(0);
+    useEffect(() => { setIndex(0); lastCheck.current = 0; }, [lyrics]);
+    useEffect(() => {
+        if (lyrics.length === 0 || duration === 0) return;
+        const now = performance.now();
+        if (now - lastCheck.current < 300) return;
+        lastCheck.current = now;
+        const next = findActiveLyricIndex(lyrics, currentTime, isSynced, duration);
+        if (next >= 0) setIndex(i => (i === next ? i : next));
+    }, [currentTime, duration, lyrics, isSynced]);
+    return index;
+}
+
+const LyricsList: React.FC<{ lyrics: SyncedLyric[]; isSynced: boolean; source: 'navidrome' | 'lrclib' | null; seekPercent: (p: number) => void }> =
+    ({ lyrics, isSynced, source, seekPercent }) => {
+    const activeLyricIndex = useActiveLyric(lyrics, isSynced);
+    const progress = useAudioProgressRef();
+    const containerRef = useRef<HTMLDivElement>(null);
+    useEffect(() => {
+        const activeLine = containerRef.current?.querySelector(`[data-lyric-index="${activeLyricIndex}"]`);
+        activeLine?.scrollIntoView({ behavior: 'instant', block: 'center' });
+    }, [activeLyricIndex, lyrics.length]);
+    return (
+        <div ref={containerRef} className="h-full overflow-y-auto no-scrollbar space-y-5 py-20 pl-4">
+            {source && (
+                <p className="text-xs text-neutral-400 mb-4 uppercase tracking-wider">
+                    {source === 'lrclib' ? 'via LRCLIB' : 'from server'}
+                    {isSynced && ' \u2022 synced'}
+                </p>
+            )}
+            {lyrics.map((lyric, i) => (
+                <p
+                    key={i}
+                    data-lyric-index={i}
+                    className={`text-2xl lg:text-4xl font-bold cursor-pointer ${
+                        i === activeLyricIndex ? 'text-neutral-900 opacity-100' : 'text-neutral-400/40 hover:text-neutral-600 opacity-60'
+                    }`}
+                    onClick={() => {
+                        const { duration } = progress.current;
+                        if (duration <= 0) return;
+                        if (isSynced && lyric.time >= 0) seekPercent((lyric.time / duration) * 100);
+                        else seekPercent((i / lyrics.length) * 100);
+                    }}
+                >
+                    {lyric.text}
+                </p>
+            ))}
+        </div>
+    );
+};
 
 interface FullScreenPlayerProps {
     onCollapse: () => void;
@@ -21,17 +112,17 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
         setVolume: setAudioVolume, toggleMute,
         isShuffled, repeatMode, toggleShuffle, cycleRepeat
     } = useAudio();
-    const { queueTracks, api, toggleStar, starredTracks } = useServer();
-    const { currentTrack, isPlaying, currentTime, duration, volume, isMuted } = state;
+    const { queueTracks, api } = useServer();
+    const { toggleStar, starredTracks } = useLibrary();
+    const { currentTrack, isPlaying, volume, isMuted } = state;
+    const progress = useAudioProgressRef();
 
     // Lyrics state
     const [lyrics, setLyrics] = useState<SyncedLyric[]>([]);
     const [isSyncedLyrics, setIsSyncedLyrics] = useState(false);
     const [lyricsSource, setLyricsSource] = useState<'navidrome' | 'lrclib' | null>(null);
     const [isLoadingLyrics, setIsLoadingLyrics] = useState(false);
-    const [activeLyricIndex, setActiveLyricIndex] = useState(0);
     const [isDraggingProgress, setIsDraggingProgress] = useState(false);
-    const lyricsContainerRef = useRef<HTMLDivElement>(null);
     const progressRef = useRef<HTMLDivElement>(null);
 
     // Volume popup state
@@ -39,9 +130,6 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
     const [isDraggingVolume, setIsDraggingVolume] = useState(false);
     const volumeSliderRef = useRef<HTMLDivElement>(null);
     const volumePopupRef = useRef<HTMLDivElement>(null);
-
-    // Calculate progress percentage
-    const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
 
     // Track info with fallbacks
     const trackTitle = currentTrack?.title || 'No Track';
@@ -63,10 +151,11 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
             }
 
             setIsLoadingLyrics(true);
-            setActiveLyricIndex(0);
 
             try {
-                let durationSeconds = duration;
+                // Read, don't subscribe: `duration` goes 0 -> real after load and
+                // used to refetch (and re-flash "Loading lyrics") on every track.
+                let durationSeconds = progress.current.duration;
                 if (durationSeconds <= 0 && currentTrack.duration) {
                     const parts = currentTrack.duration.split(':').map(Number);
                     if (parts.length === 2) {
@@ -105,32 +194,7 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
         };
 
         loadLyrics();
-    }, [api, currentTrack?.id, duration]);
-
-    // Update active lyric based on playback time — throttled to avoid
-    // running findActiveLyricIndex on every currentTime change (4x/sec)
-    const lastLyricCheckRef = useRef(0);
-    useEffect(() => {
-        if (lyrics.length === 0 || duration === 0) return;
-        const now = performance.now();
-        // Only re-check lyrics every 300ms — lyrics don't change faster than this
-        if (now - lastLyricCheckRef.current < 300) return;
-        lastLyricCheckRef.current = now;
-        const newIndex = findActiveLyricIndex(lyrics, currentTime, isSyncedLyrics, duration);
-        if (newIndex !== activeLyricIndex && newIndex >= 0) {
-            setActiveLyricIndex(newIndex);
-        }
-    }, [currentTime, duration, lyrics, isSyncedLyrics]);
-
-    // Scroll active lyric into view
-    useEffect(() => {
-        if (lyricsContainerRef.current && lyrics.length > 0) {
-            const activeLine = lyricsContainerRef.current.querySelector(`[data-lyric-index="${activeLyricIndex}"]`);
-            if (activeLine) {
-                activeLine.scrollIntoView({ behavior: 'instant', block: 'center' });
-            }
-        }
-    }, [activeLyricIndex, lyrics.length]);
+    }, [api, currentTrack?.id, progress]); // eslint-disable-line react-hooks/exhaustive-deps
 
     // Handle scrubber drag
     const calculateProgressFromEvent = useCallback((e: MouseEvent | React.MouseEvent, rect: DOMRect) => {
@@ -214,13 +278,20 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
             {/* Soft, colorful gradient base — lighter Apple Music inspired */}
             <div className="absolute inset-0 bg-gradient-to-br from-[#e4d4f0] via-[#d9c4ec] to-[#cfd4f5]" />
 
-            {/* Vivid atmospheric orbs */}
-            <div className="absolute inset-0 z-0 pointer-events-none overflow-hidden">
-                <div className="absolute top-[-15%] left-[-10%] w-[60vw] h-[60vw] bg-fuchsia-400/30 rounded-full blur-[80px]" />
-                <div className="absolute bottom-[-10%] right-[-15%] w-[55vw] h-[55vw] bg-indigo-400/25 rounded-full blur-[80px]" />
-                <div className="absolute top-[20%] right-[5%] w-[35vw] h-[35vw] bg-violet-400/25 rounded-full blur-[60px]" />
-                <div className="absolute bottom-[10%] left-[10%] w-[40vw] h-[40vw] bg-rose-400/20 rounded-full blur-[60px]" />
-            </div>
+            {/* Atmospheric orbs: four radial gradients in one static layer (same
+                colours/positions as the former blur()'d divs, which WebKit re-filtered
+                on the CPU every frame they were on screen) */}
+            <div
+                className="absolute inset-0 z-0 pointer-events-none"
+                style={{
+                    backgroundImage: [
+                        'radial-gradient(circle at 20% 15%, rgba(232,121,249,0.30) 0%, rgba(232,121,249,0) 45%)',
+                        'radial-gradient(circle at 85% 90%, rgba(129,140,248,0.25) 0%, rgba(129,140,248,0) 42%)',
+                        'radial-gradient(circle at 80% 38%, rgba(167,139,250,0.25) 0%, rgba(167,139,250,0) 30%)',
+                        'radial-gradient(circle at 30% 85%, rgba(251,113,133,0.20) 0%, rgba(251,113,133,0) 32%)',
+                    ].join(','),
+                }}
+            />
 
             {/* Collapse Button */}
             <button
@@ -253,9 +324,8 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
                         <h1 className="text-xl font-bold text-neutral-900 truncate">{trackTitle}</h1>
                         <p className="text-sm text-neutral-500 truncate mt-1">
                             {currentTrack && onNavigateToArtist ? (
-                                <ArtistLink
-                                    artistName={currentTrack.artist}
-                                    artistId={currentTrack.artistId}
+                                <TrackArtists
+                                    track={currentTrack}
                                     onNavigate={(id) => { onCollapse(); onNavigateToArtist(id); }}
                                     className="!text-neutral-500 !hover:text-neutral-800"
                                 />
@@ -267,24 +337,15 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
                     <div className="w-[300px] mt-5 group">
                         <div
                             ref={progressRef}
-                            className={`w-full bg-neutral-900/10 rounded-full overflow-hidden cursor-pointer relative transition-all ${
+                            className={`w-full bg-neutral-900/10 rounded-full overflow-hidden cursor-pointer relative ${
                                 isDraggingProgress ? 'h-2' : 'h-1.5'
                             }`}
+                            style={{ containerType: 'inline-size' }}
                             onMouseDown={handleProgressMouseDown}
                         >
-                            <div
-                                className="h-full bg-neutral-800 rounded-full relative"
-                                style={{ width: `${progress}%` }}
-                            >
-                                <div className={`absolute right-0 top-1/2 -translate-y-1/2 w-3 h-3 bg-neutral-900 rounded-full shadow-lg transition-all ${
-                                    isDraggingProgress ? 'opacity-100 scale-125' : 'opacity-0 group-hover:opacity-100'
-                                }`} />
-                            </div>
+                            <Scrubber dragging={isDraggingProgress} />
                         </div>
-                        <div className="flex justify-between mt-1.5 text-[11px] font-mono text-neutral-400">
-                            <span>{formatTime(currentTime)}</span>
-                            <span>{formatTime(duration)}</span>
-                        </div>
+                        <Times />
                     </div>
 
                     {/* Transport controls */}
@@ -350,50 +411,17 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
                             WebkitMaskImage: 'linear-gradient(to bottom, transparent 0%, black 10%, black 88%, transparent 100%)',
                         }}
                     >
-                        <div ref={lyricsContainerRef} className="h-full overflow-y-auto no-scrollbar space-y-5 py-20 pl-4">
-                            {isLoadingLyrics ? (
-                                <p className="text-3xl font-bold text-neutral-400">Loading lyrics...</p>
-                            ) : lyrics.length > 0 ? (
-                                <>
-                                    {lyricsSource && (
-                                        <p className="text-xs text-neutral-400 mb-4 uppercase tracking-wider">
-                                            {lyricsSource === 'lrclib' ? 'via LRCLIB' : 'from server'}
-                                            {isSyncedLyrics && ' \u2022 synced'}
-                                        </p>
-                                    )}
-                                    {lyrics.map((lyric, i) => (
-                                        <p
-                                            key={i}
-                                            data-lyric-index={i}
-                                            className={`text-2xl lg:text-4xl font-bold cursor-pointer ${
-                                                i === activeLyricIndex
-                                                    ? 'text-neutral-900 opacity-100'
-                                                    : 'text-neutral-400/40 hover:text-neutral-600 opacity-60'
-                                            }`}
-                                            onClick={() => {
-                                                if (duration > 0 && lyrics.length > 0) {
-                                                    if (isSyncedLyrics && lyric.time >= 0) {
-                                                        seekPercent((lyric.time / duration) * 100);
-                                                    } else {
-                                                        const timePerLine = duration / lyrics.length;
-                                                        const seekTime = i * timePerLine;
-                                                        seekPercent((seekTime / duration) * 100);
-                                                    }
-                                                }
-                                            }}
-                                        >
-                                            {lyric.text}
-                                        </p>
-                                    ))}
-                                </>
-                            ) : (
-                                <div className="flex flex-col items-start gap-4 pt-8 pl-4">
-                                    <ChatTeardropText size={48} weight="light" className="text-neutral-300" />
-                                    <p className="text-2xl font-bold text-neutral-400">No lyrics available</p>
-                                    <p className="text-lg text-neutral-400/60">Lyrics not found for this track</p>
-                                </div>
-                            )}
-                        </div>
+                        {isLoadingLyrics ? (
+                            <div className="h-full py-20 pl-4"><p className="text-3xl font-bold text-neutral-400">Loading lyrics...</p></div>
+                        ) : lyrics.length > 0 ? (
+                            <LyricsList lyrics={lyrics} isSynced={isSyncedLyrics} source={lyricsSource} seekPercent={seekPercent} />
+                        ) : (
+                            <div className="flex flex-col items-start gap-4 pt-28 pl-8">
+                                <ChatTeardropText size={48} weight="light" className="text-neutral-300" />
+                                <p className="text-2xl font-bold text-neutral-400">No lyrics available</p>
+                                <p className="text-lg text-neutral-400/60">Lyrics not found for this track</p>
+                            </div>
+                        )}
                     </div>
 
                     {/* Up Next — fluid, no cards */}
@@ -415,17 +443,19 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
                                     >
                                         <div className="w-9 h-9 overflow-hidden flex-shrink-0 shadow-md shadow-black/10">
                                             <img
-                                                src={track.cover || PLACEHOLDER_COVER}
+                                                src={coverAt(track.cover, 36) || PLACEHOLDER_COVER}
+                                                width={36} height={36}
                                                 className="w-full h-full object-cover"
                                                 alt={track.title}
                                                 loading="lazy"
+                                                decoding="async"
                                             />
                                         </div>
                                         <div className="min-w-0 max-w-[140px]">
                                             <p className="text-sm font-medium text-neutral-700 group-hover:text-neutral-900 truncate transition-colors">{track.title}</p>
                                             <p className="text-[10px] text-neutral-400 truncate">
                                                 {onNavigateToArtist ? (
-                                                    <ArtistLink artistName={track.artist} artistId={track.artistId} onNavigate={onNavigateToArtist} />
+                                                    <TrackArtists track={track} onNavigate={onNavigateToArtist} />
                                                 ) : track.artist}
                                             </p>
                                         </div>
@@ -442,7 +472,7 @@ export const FullScreenPlayer: React.FC<FullScreenPlayerProps> = ({ onCollapse, 
             {/* Volume Popup */}
             <div
                 ref={volumePopupRef}
-                className={`absolute bottom-44 left-[340px] z-50 bg-white/60 backdrop-blur-xl border border-white/40 rounded-2xl p-4 flex flex-col items-center gap-3 shadow-xl transition-all duration-300 origin-bottom ${showVolume ? 'opacity-100 scale-100' : 'opacity-0 scale-90 pointer-events-none'}`}
+                className={`absolute bottom-44 left-[340px] z-50 bg-white/85 border border-white/40 rounded-2xl p-4 flex flex-col items-center gap-3 shadow-xl transition-[opacity,transform] duration-300 origin-bottom ${showVolume ? 'opacity-100 scale-100' : 'opacity-0 scale-90 pointer-events-none'}`}
             >
                 <div
                     ref={volumeSliderRef}

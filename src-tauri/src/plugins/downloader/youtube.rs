@@ -8,9 +8,10 @@ use super::types::YtSearchResult;
 // ────────────────────────────────────────────────────────────────────────────
 
 fn find_binary(name: &str) -> String {
-    // Check common Homebrew / system paths first (GUI apps don't inherit shell PATH)
+    // Check common system paths first (GUI apps don't inherit shell PATH)
     let well_known = [
-        "/opt/homebrew/bin",
+        "/run/current-system/sw/bin",   // NixOS
+        "/opt/homebrew/bin",            // macOS Homebrew
         "/usr/local/bin",
         "/usr/bin",
         "/bin",
@@ -24,21 +25,6 @@ fn find_binary(name: &str) -> String {
 
     // Try PATH (works when launched from terminal)
     if let Ok(output) = Command::new("which").arg(name).output() {
-        if output.status.success() {
-            let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
-            if !path.is_empty() {
-                return path;
-            }
-        }
-    }
-
-    // Search common nix store locations
-    if let Ok(output) = Command::new("bash")
-        .args(["-c", &format!(
-            "find /nix/store -maxdepth 3 -name '{}' -type f 2>/dev/null | head -1", name
-        )])
-        .output()
-    {
         if output.status.success() {
             let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
             if !path.is_empty() {

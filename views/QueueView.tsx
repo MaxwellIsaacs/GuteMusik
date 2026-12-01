@@ -1,11 +1,35 @@
 import React, { useState } from 'react';
+import { NowPlayingBars } from '../components/NowPlayingBars';
 import { Trash, ListDashes, DotsSixVertical, FloppyDisk, X, CloudSlash } from '@phosphor-icons/react';
 import { ChromeIcon } from '../components/ChromeIcon';
 import { useServer } from '../context/ServerContext';
-import { useAudio } from '../context/AudioContext';
-import { formatTime } from '@erggoed/ui';
-import { ArtistLink } from '../components/ArtistLink';
+import { useAudio, useAudioProgress } from '../context/AudioContext';
+import { useLibrary } from '../context/LibraryContext';
+import { SourceDot } from '../components/SourceDot';
+import { sourceOfId } from '../services/library/ids';
+import { formatTime } from '../utils/formatTime';
+import { TrackArtists } from '../components/ArtistLink';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
+import { coverAt } from '../utils/imageSize';
+import { useProgressSweep } from '../hooks/useGlidingProgress';
+
+// Only this subscribes to the 4 Hz position; the fill is a transform.
+const NowPlayingProgress: React.FC = () => {
+    const { currentTime, duration } = useAudioProgress();
+    const fill = React.useRef<HTMLDivElement>(null);
+    useProgressSweep([{ ref: fill, transform: p => `scaleX(${p})` }], false);
+    return (
+        <>
+            <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mb-2">
+                <div ref={fill} className="h-full w-full origin-left bg-white/70 rounded-full will-change-transform" />
+            </div>
+            <div className="flex justify-between text-[10px] font-mono text-white/30 mb-6">
+                <span>{formatTime(currentTime)}</span>
+                <span>{formatTime(duration)}</span>
+            </div>
+        </>
+    );
+};
 
 interface QueueViewProps {
     onToast: (msg: string) => void;
@@ -14,9 +38,10 @@ interface QueueViewProps {
 }
 
 export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, onNavigateToArtist }) => {
-    const { state: serverState, queueTracks, setQueueTracks } = useServer();
+    const { queueTracks, setQueueTracks } = useServer();
+    const { hasAnySource } = useLibrary();
     const { state: audioState, playTrack, togglePlay } = useAudio();
-    const { currentTrack, isPlaying, currentTime, duration } = audioState;
+    const { currentTrack, isPlaying } = audioState;
 
     // Drag state
     const [draggedIndex, setDraggedIndex] = useState<number | null>(null);
@@ -69,14 +94,12 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
         setDragOverIndex(null);
     };
 
-    const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
-
-    if (!serverState.isConnected) {
+    if (!hasAnySource) {
         return (
             <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
                 <CloudSlash size={64} weight="light" className="text-white/20 mb-6" />
                 <h2 className="text-2xl font-bold text-white/60 mb-2">Not Connected</h2>
-                <p className="text-white/40 text-sm">Go to Settings to connect to your Navidrome server.</p>
+                <p className="text-white/40 text-sm">Connect Navidrome or Spotify in Settings.</p>
             </div>
         );
     }
@@ -84,7 +107,7 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
     return (
         <div className="animate-fade-in pb-40">
             {/* Header — preserved */}
-            <header className="flex items-end justify-between mb-8 sticky top-0 z-20 py-4 mix-blend-difference select-none">
+            <header className="flex items-end justify-between mb-8 sticky top-0 z-20 py-4 select-none sticky-scrim">
                 <div>
                     <h1 className="text-7xl font-medium tracking-tighter text-white mb-2">Queue</h1>
                     <p className="text-white/50 text-sm tracking-wide font-mono flex items-center gap-3">
@@ -142,11 +165,7 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
                                         </div>
                                     </div>
                                     {isPlaying && (
-                                        <div className="absolute bottom-3 right-3 flex gap-[3px] items-end h-4">
-                                            <div className="w-[3px] bg-white rounded-full animate-[bounce_0.9s_infinite]" style={{ height: '55%' }}></div>
-                                            <div className="w-[3px] bg-white rounded-full animate-[bounce_1.1s_infinite]" style={{ height: '100%' }}></div>
-                                            <div className="w-[3px] bg-white rounded-full animate-[bounce_0.75s_infinite]" style={{ height: '40%' }}></div>
-                                        </div>
+                                        <NowPlayingBars className="absolute bottom-3 right-3" />
                                     )}
                                 </div>
 
@@ -155,20 +174,14 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
                                     {currentTrack.title}
                                 </h3>
                                 <p className="text-white/60 text-sm mb-1 truncate">
-                                    <ArtistLink artistName={currentTrack.artist} artistId={currentTrack.artistId} onNavigate={onNavigateToArtist} />
+                                    <TrackArtists track={currentTrack} onNavigate={onNavigateToArtist} />
                                 </p>
                                 {currentTrack.album && (
                                     <p className="text-white/30 text-xs truncate mb-4">{currentTrack.album}</p>
                                 )}
 
                                 {/* Progress */}
-                                <div className="w-full h-1 bg-white/10 rounded-full overflow-hidden mb-2">
-                                    <div className="h-full bg-white/70 rounded-full" style={{ width: `${progress}%` }} />
-                                </div>
-                                <div className="flex justify-between text-[10px] font-mono text-white/30 mb-6">
-                                    <span>{formatTime(currentTime)}</span>
-                                    <span>{formatTime(duration)}</span>
-                                </div>
+                                <NowPlayingProgress />
 
                                 {/* Meta row */}
                                 <div className="flex items-center gap-3">
@@ -248,7 +261,10 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
                                     {/* Art */}
                                     <div className="w-10 h-10 rounded overflow-hidden bg-neutral-800 flex-shrink-0">
                                         <img
-                                            src={track.cover || PLACEHOLDER_COVER}
+                                            src={coverAt(track.cover, 48) || PLACEHOLDER_COVER}
+                                            width={48} height={48}
+                                            loading="lazy"
+                                            decoding="async"
                                             className="w-full h-full object-cover"
                                             alt={track.title}
                                             onError={(e) => {
@@ -259,9 +275,12 @@ export const QueueView: React.FC<QueueViewProps> = ({ onToast, onContextMenu, on
 
                                     {/* Info */}
                                     <div className="flex-1 min-w-0">
-                                        <p className="text-sm text-white truncate">{track.title}</p>
+                                        <p className="text-sm text-white truncate">
+                                            <SourceDot source={track.source ?? sourceOfId(track.id)} className="mr-1.5 align-middle" />
+                                            {track.title}
+                                        </p>
                                         <p className="text-xs text-white/35 truncate">
-                                            <ArtistLink artistName={track.artist} artistId={track.artistId} onNavigate={onNavigateToArtist} />
+                                            <TrackArtists track={track} onNavigate={onNavigateToArtist} />
                                         </p>
                                     </div>
 

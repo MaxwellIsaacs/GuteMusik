@@ -1,0 +1,52 @@
+{
+  "tracks": {
+    "href": "https://api.spotify.com/v1/search?q=rick&type=track&offset=0&limit=10",
+    "limit": 10,
+    "offset": 0,
+    "total": 1,
+    "next": null,
+    "items": [
+      {
+        "id": "4uLU6hMCjMI75M1A2tKUQC",
+        "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+        "type": "track",
+        "name": "Never Gonna Give You Up",
+        "duration_ms": 213573,
+        "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }],
+        "album": {
+          "id": "6N9PS4QXF1D0OWPk0Sxtb4",
+          "uri": "spotify:album:6N9PS4QXF1D0OWPk0Sxtb4",
+          "name": "Whenever You Need Somebody",
+          "images": [{ "url": "https://i.scdn.co/image/large-wyns", "width": 640, "height": 640 }]
+        }
+      },
+      null
+    ]
+  },
+  "albums": {
+    "href": "https://api.spotify.com/v1/search?q=rick&type=album&offset=0&limit=10",
+    "limit": 10,
+    "total": 1,
+    "next": null,
+    "items": [
+      {
+        "id": "6N9PS4QXF1D0OWPk0Sxtb4",
+        "uri": "spotify:album:6N9PS4QXF1D0OWPk0Sxtb4",
+        "name": "Whenever You Need Somebody",
+        "release_date": "1987-11-12",
+        "total_tracks": 10,
+        "images": [],
+        "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }]
+      }
+    ]
+  },
+  "artists": {
+    "href": "https://api.spotify.com/v1/search?q=rick&type=artist&offset=0&limit=10",
+    "limit": 10,
+    "total": 1,
+    "next": null,
+    "items": [
+      { "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley", "images": [] }
+    ]
+  }
+}

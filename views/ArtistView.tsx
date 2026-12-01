@@ -1,186 +1,36 @@
-import React, { useEffect, useState, useMemo, useRef, useCallback } from 'react';
-import { createPortal } from 'react-dom';
+import React, { useEffect, useState, useMemo, useRef } from 'react';
 import { CircleNotch, CloudSlash } from '@phosphor-icons/react';
 import { ChromeIcon } from '../components/ChromeIcon';
-import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
 import { useAudio } from '../context/AudioContext';
 import { Artist, Album, Track } from '../types';
 import { ArtistImage } from '../components/ArtistImage';
-import { ArtistLink } from '../components/ArtistLink';
-import { categorizeArtists } from '../utils/artistParser';
+import { ArtistLink, TrackArtists } from '../components/ArtistLink';
 import { useArtistInfo } from '../hooks/useArtistInfo';
-import { useAlbumInfo } from '../hooks/useAlbumInfo';
-import { useArtistBackground } from '../hooks/useArtistBackground';
-import { ARTIST_PLACEHOLDER } from '../hooks/useArtistImage';
 import { SourceBadge } from '../components/SourceBadge';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
+import { coverAt } from '../utils/imageSize';
+import { useArtistTopTracks, TOP_TRACKS_MAX } from '../hooks/useArtistTopTracks';
+import { ArtistIndex } from './ArtistIndex';
 
-// ═══════════════════════════════════════════════════════════════════════════════
-// Hover Preview — large centered popup with albums + tracks in columns
-// ═══════════════════════════════════════════════════════════════════════════════
-interface ArtistPreviewProps {
-    artistId: string;
-    artistName: string;
-    onPlayAlbum: (albumId: string) => void;
-    onSelectAlbum: (albumId: string) => void;
-    onPlayTrack: (track: Track, queue: Track[]) => void;
-    onContextMenu: (e: React.MouseEvent, item: any, type: string) => void;
-    onNavigate: (artistId: string) => void;
-    onMouseEnter: () => void;
-    onMouseLeave: () => void;
-}
+import { SourceDot } from '../components/SourceDot';
+import { sourceOfId } from '../services/library/ids';
+import { RELEASE_SECTIONS, releaseSection } from '../services/library/releaseType';
+import {
+    artistCrumb, artistSources, AVAILABILITY_LABEL, AVAILABILITY_ORDER, Availability, filterAlbumsByAvailability,
+    filterTracksByAvailability, hasOtherCredits, kindCounts, releaseKind, ReleaseKind, RELEASE_KIND_LABEL,
+} from '../services/library/artistPage';
 
-// Shared cache across re-renders / re-mounts
-const previewCache: Record<string, { albums: Album[]; topTracks: Track[] }> = {};
+/** Filter and kind pills share the album page's pill style. */
+const pillClass = (active: boolean) =>
+    `px-4 py-1.5 rounded-full border text-[11px] uppercase tracking-[0.18em] transition-colors duration-300 ${
+        active
+            ? 'border-purple-400/50 text-purple-300 bg-purple-500/10'
+            : 'border-white/15 text-white/50 hover:border-purple-400/60 hover:text-white'
+    }`;
 
-const ArtistPreview: React.FC<ArtistPreviewProps> = ({ artistId, artistName, onPlayAlbum, onSelectAlbum, onPlayTrack, onContextMenu, onNavigate, onMouseEnter, onMouseLeave }) => {
-    const { api } = useServer();
-    const [albums, setAlbums] = useState<Album[]>([]);
-    const [topTracks, setTopTracks] = useState<Track[]>([]);
-    const [isLoading, setIsLoading] = useState(true);
-
-    useEffect(() => {
-        if (!api || !artistId) return;
-
-        // Use cache if available
-        if (previewCache[artistId]) {
-            setAlbums(previewCache[artistId].albums);
-            setTopTracks(previewCache[artistId].topTracks);
-            setIsLoading(false);
-            return;
-        }
-
-        setIsLoading(true);
-        let cancelled = false;
-
-        (async () => {
-            try {
-                const data = await api.getArtist(artistId);
-                if (cancelled) return;
-
-                // Sort albums by track count descending (proxy for popularity)
-                const sorted = data.albums.slice().sort((a, b) => b.trackCount - a.trackCount);
-
-                // Load tracks from the top album to show as "top tracks"
-                let tracks: Track[] = [];
-                if (sorted.length > 0) {
-                    try {
-                        const albumData = await api.getAlbum(sorted[0].id);
-                        if (!cancelled) tracks = albumData.tracks.slice(0, 5);
-                    } catch {}
-                }
-
-                if (!cancelled) {
-                    previewCache[artistId] = { albums: sorted, topTracks: tracks };
-                    setAlbums(sorted);
-                    setTopTracks(tracks);
-                }
-            } catch {}
-            finally { if (!cancelled) setIsLoading(false); }
-        })();
-
-        return () => { cancelled = true; };
-    }, [api, artistId]);
-
-    const previewAlbums = albums.slice(0, 4);
-
-    // Position popup on the right side of the viewport, clear of the artist list
-    const popupRight = 32;
-
-    return (
-        <div
-            className="artist-preview-popup fixed z-40 pointer-events-auto"
-            style={{
-                right: popupRight,
-                top: '50%',
-                transform: 'translateY(-50%)',
-            }}
-            onMouseEnter={onMouseEnter}
-            onMouseLeave={onMouseLeave}
-        >
-            <div className="artist-preview-card rounded-2xl px-8 py-7 w-[480px] max-h-[70vh] overflow-y-auto no-scrollbar">
-                {/* Header */}
-                <div className="flex items-baseline justify-between mb-6">
-                    <h3
-                        className="text-white text-xl font-light truncate"
-                        style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-                    >
-                        {artistName}
-                    </h3>
-                    <button
-                        onClick={(e) => { e.stopPropagation(); onNavigate(artistId); }}
-                        className="text-[10px] font-mono uppercase tracking-wider text-white/30 hover:text-white/70 transition-colors flex-shrink-0 ml-4"
-                    >
-                        View artist
-                    </button>
-                </div>
-
-                {isLoading ? (
-                    <div className="flex items-center justify-center py-16">
-                        <CircleNotch size={18} weight="light" className="animate-spin text-white/20" />
-                    </div>
-                ) : (
-                    <div className="flex gap-8">
-                        {/* Left column — Top tracks */}
-                        {topTracks.length > 0 && (
-                            <div className="flex-1 min-w-0">
-                                <span className="text-[9px] font-mono uppercase tracking-[0.2em] text-white/25 mb-4 block">Tracks</span>
-                                <div className="space-y-0.5">
-                                    {topTracks.map((track, i) => (
-                                        <button
-                                            key={track.id}
-                                            onClick={(e) => { e.stopPropagation(); onPlayTrack(track, topTracks); }}
-                                            onContextMenu={(e) => { e.stopPropagation(); onContextMenu(e, track, 'Track'); }}
-                                            className="w-full flex items-center gap-3 py-2 px-2 text-left group/track hover:bg-white/[0.06] rounded-lg transition-colors"
-                                        >
-                                            <span className="text-[10px] font-mono w-4 text-right text-white/20 flex-shrink-0">
-                                                {String(i + 1).padStart(2, '0')}
-                                            </span>
-                                            <span className="text-white/70 text-[13px] truncate flex-1 group-hover/track:text-white transition-colors">{track.title}</span>
-                                            <span className="text-[10px] font-mono text-white/20 flex-shrink-0">{track.duration}</span>
-                                        </button>
-                                    ))}
-                                </div>
-                            </div>
-                        )}
-
-                        {/* Right column — Albums */}
-                        <div className={topTracks.length > 0 ? "w-[180px] flex-shrink-0" : "flex-1"}>
-                            <span className="text-[9px] font-mono uppercase tracking-[0.2em] text-white/25 mb-4 block">Albums</span>
-                            <div className="space-y-0.5">
-                                {previewAlbums.map(album => (
-                                    <div
-                                        key={album.id}
-                                        className="flex items-center gap-3 group/album cursor-pointer py-1.5 hover:bg-white/[0.06] rounded-lg px-2 -mx-2 transition-colors"
-                                        onClick={(e) => { e.stopPropagation(); onSelectAlbum(album.id); }}
-                                    >
-                                        <img
-                                            src={album.cover}
-                                            alt={album.title}
-                                            className="w-9 h-9 object-cover flex-shrink-0 rounded"
-                                            onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_COVER; }}
-                                        />
-                                        <div className="flex-1 min-w-0">
-                                            <p className="text-white/70 text-[13px] truncate leading-tight group-hover/album:text-white transition-colors">{album.title}</p>
-                                            <p className="text-white/25 text-[10px] font-mono mt-0.5">{album.year || ''}</p>
-                                        </div>
-                                        <button
-                                            className="opacity-0 group-hover/album:opacity-100 transition-opacity flex-shrink-0 text-white/50 hover:text-white"
-                                            onClick={(e) => { e.stopPropagation(); onPlayAlbum(album.id); }}
-                                        >
-                                            <ChromeIcon name="play" size={11} />
-                                        </button>
-                                    </div>
-                                ))}
-                            </div>
-                        </div>
-                    </div>
-                )}
-            </div>
-        </div>
-    );
-};
-
+/** The artist's own releases (Albums, Singles & EPs); Appears On stays out of play-all, counts and previews. */
+const ownReleases = (albums: Album[]) => albums.filter(a => releaseSection(a) !== 'appears_on');
 
 // ═══════════════════════════════════════════════════════════════════════════════
 // Inline Album Card — horizontal filmstrip item (detail page)
@@ -202,10 +52,14 @@ interface AlbumCardProps {
 const AlbumCard: React.FC<AlbumCardProps> = ({
     album, artistName, isPlaying, onPlay, onSelect, isExpanded, onToggle, tracks, isLoadingTracks, onPlayTrack, currentTrackId
 }) => {
-    const { info } = useAlbumInfo(artistName, album.title);
+    // Release kind comes from the source (releaseSection); the per-card
+    // MusicBrainz -> Discogs -> Last.fm -> TheAudioDB chain was 50+ chained
+    // requests per artist page just to print "EP"/"Single".
+    const section = releaseSection(album);
+    const releaseLabel = section === 'singles' ? (album.releaseType === 'ep' ? 'EP' : 'Single') : album.releaseType === 'compilation' ? 'Compilation' : null;
 
     return (
-        <div className="album-card-item group">
+        <div className="group">
             {/* Cover */}
             <div
                 className="relative cursor-pointer overflow-hidden aspect-square w-full"
@@ -213,13 +67,15 @@ const AlbumCard: React.FC<AlbumCardProps> = ({
                 onContextMenu={(e) => { e.preventDefault(); onToggle(); }}
             >
                 <img
-                    src={album.cover}
+                    src={coverAt(album.cover, 220)}
                     alt={album.title}
-                    className="w-full h-full object-cover transition-transform duration-500 group-hover:scale-[1.03]"
+                    loading="lazy"
+                    decoding="async"
+                    className="relative cover-zoom cover-zoom-sm object-cover"
                     onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_COVER; }}
                 />
                 {isPlaying && (
-                    <div className="absolute top-3 left-3 w-2 h-2 rounded-full bg-white animate-pulse" />
+                    <div className="absolute top-3 left-3 w-2 h-2 rounded-full bg-white" />
                 )}
                 {/* Hover play */}
                 <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
@@ -241,13 +97,14 @@ const AlbumCard: React.FC<AlbumCardProps> = ({
                     {album.title}
                 </h4>
                 <p className="text-white/30 text-xs mt-1 flex items-center gap-2">
+                    <SourceDot source={album.source} alternates={album.alternates} />
                     {album.year && <span>{album.year}</span>}
                     {album.year && album.trackCount && <span className="text-white/10">|</span>}
                     <span>{album.trackCount} tracks</span>
-                    {info?.releaseType && info.releaseType !== 'Album' && (
+                    {releaseLabel && (
                         <>
                             <span className="text-white/10">|</span>
-                            <span className="uppercase text-[10px] tracking-wider">{info.releaseType}</span>
+                            <span className="uppercase text-[10px] tracking-wider">{releaseLabel}</span>
                         </>
                     )}
                 </p>
@@ -295,122 +152,61 @@ interface ArtistViewProps {
     onToast: (m: string) => void;
 }
 
-type ArtistFilter = 'all' | 'solo' | 'collabs';
-
 export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist, onSelectAlbum, onPlayTrack, onContextMenu, onToast }) => {
-    const { state, api, artists, isLoadingArtists, toggleStar } = useServer();
+    const { hasAnySource, hasNavidrome, hasSpotify, getArtist, getAlbum, artists } = useLibrary();
+    // Only fetch once the id's own source is connected (avoids a spurious error toast while Spotify status is still being checked).
+    const artistSourceReady = !!artistId && (sourceOfId(artistId) === 'spotify' ? hasSpotify : hasNavidrome);
     const { state: audioState } = useAudio();
     const [artistAlbums, setArtistAlbums] = useState<Album[]>([]);
     const [albumTracks, setAlbumTracks] = useState<Record<string, Track[]>>({});
     const [selectedArtist, setSelectedArtist] = useState<Artist | null>(null);
     const [isLoadingArtist, setIsLoadingArtist] = useState(false);
-    const [artistFilter, setArtistFilter] = useState<ArtistFilter>('all');
-    const [showFilterDropdown, setShowFilterDropdown] = useState(false);
     const [imageLoaded, setImageLoaded] = useState(false);
     const [expandedAlbum, setExpandedAlbum] = useState<string | null>(null);
     const [loadingTracks, setLoadingTracks] = useState<string | null>(null);
     const [isLiked, setIsLiked] = useState(false);
-    const [viewMode, setViewMode] = useState<'list' | 'abc'>('list');
-    const [activeLetter, setActiveLetter] = useState<string | null>(null);
-    const [filterLetter, setFilterLetter] = useState<string | null>(null);
-    const [hoveredArtist, setHoveredArtist] = useState<string | null>(null);
-    const hoverTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-    const [previewArtistId, setPreviewArtistId] = useState<string | null>(null);
-    const isOverPopupRef = useRef(false);
-    const contextMenuOpenRef = useRef(false);
-    const filterRef = useRef<HTMLDivElement>(null);
-    const letterRefs = useRef<Record<string, HTMLDivElement | null>>({});
     const [showFullBio, setShowFullBio] = useState(false);
+    const [availability, setAvailability] = useState<Availability>('all');
 
     // Get artist name for multi-source lookup (must be called unconditionally)
     const artistForInfo = selectedArtist || artists.find(a => a.id === artistId);
     const { info: artistInfo, source: artistInfoSource, isLoading: isLoadingInfo } = useArtistInfo(artistForInfo?.name);
 
-    const categorizedArtists = useMemo(() => categorizeArtists(artists), [artists]);
-
-    // Resolve hovered artist name for high-res background (hook must be top-level)
-    const bgArtistName = useMemo(() => {
-        const bgId = hoveredArtist || previewArtistId;
-        if (!bgId) return undefined;
-        const entry = categorizedArtists.all.find(a => a.id === bgId);
-        return entry?.parseResult.primaryArtist;
-    }, [hoveredArtist, previewArtistId, categorizedArtists]);
-    const { imageUrl: bgImageUrl, isLoading: bgImageLoading } = useArtistBackground(bgArtistName);
-
-    const filteredArtists = useMemo(() => {
-        switch (artistFilter) {
-            case 'solo': return categorizedArtists.singleArtists;
-            case 'collabs': return categorizedArtists.multiArtists;
-            default: return categorizedArtists.all;
-        }
-    }, [categorizedArtists, artistFilter]);
-
-    // Get available letters from artist names
-    const availableLetters = useMemo(() => {
-        const letters = new Set<string>();
-        filteredArtists.forEach(a => {
-            const first = a.name.charAt(0).toUpperCase();
-            letters.add(/[A-Z]/.test(first) ? first : '#');
-        });
-        return letters;
-    }, [filteredArtists]);
-
-    // Group artists by first letter
-    const groupedArtists = useMemo(() => {
-        let artistsToGroup = filterLetter
-            ? filteredArtists.filter(a => {
-                const first = a.name.charAt(0).toUpperCase();
-                return filterLetter === '#' ? !/[A-Z]/.test(first) : first === filterLetter;
-              })
-            : filteredArtists;
-
-        const groups: Record<string, typeof artistsToGroup> = {};
-        artistsToGroup.forEach(a => {
-            const first = a.name.charAt(0).toUpperCase();
-            const key = /[A-Z]/.test(first) ? first : '#';
-            if (!groups[key]) groups[key] = [];
-            groups[key].push(a);
-        });
-        return groups;
-    }, [filteredArtists, filterLetter]);
-
-    const sortedLetters = Object.keys(groupedArtists).sort((a, b) => {
-        if (a === '#') return 1;
-        if (b === '#') return -1;
-        return a.localeCompare(b);
-    });
-
+    // getArtist changes when the merged artist list does (e.g. Spotify's arrives):
+    // refetch quietly then, keeping the expanded tracklist; reset only on a new artist.
+    const loadedArtistRef = useRef<string | null>(null);
     useEffect(() => {
-        const handleClickOutside = (e: MouseEvent) => {
-            if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
-                setShowFilterDropdown(false);
+        if (artistId && artistSourceReady) {
+            const isNewArtist = loadedArtistRef.current !== artistId;
+            loadedArtistRef.current = artistId;
+            if (isNewArtist) {
+                setIsLoadingArtist(true);
+                setAlbumTracks({});
+                setExpandedAlbum(null);
+                // Drop the previous artist's detail so the hero comes from the list entry for this id.
+                setSelectedArtist(null);
+                setArtistAlbums([]);
             }
-        };
-        document.addEventListener('mousedown', handleClickOutside);
-        return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-
-    useEffect(() => {
-        if (artistId && api) {
-            setIsLoadingArtist(true);
-            setAlbumTracks({});
-            setExpandedAlbum(null);
-            api.getArtist(artistId)
+            let cancelled = false;
+            getArtist(artistId)
                 .then(data => {
+                    if (cancelled) return;
                     setSelectedArtist(data.artist);
                     setArtistAlbums(data.albums);
                 })
                 .catch(err => {
+                    if (cancelled) return;
                     console.error('Failed to load artist:', err);
-                    onToast('Failed to load artist');
+                    if (isNewArtist) onToast('Failed to load artist');
                 })
-                .finally(() => setIsLoadingArtist(false));
+                .finally(() => { if (!cancelled) setIsLoadingArtist(false); });
+            return () => { cancelled = true; };
         } else {
+            loadedArtistRef.current = null;
             setArtistAlbums([]);
             setSelectedArtist(null);
         }
-    }, [artistId, api, onToast]);
+    }, [artistId, artistSourceReady, getArtist, onToast]);
 
     useEffect(() => {
         setImageLoaded(false);
@@ -418,192 +214,13 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
         return () => clearTimeout(timer);
     }, [artistId]);
 
-    // Scroll tracking with IntersectionObserver for ABC view
-    useEffect(() => {
-        if (artistId || viewMode !== 'abc') return;
-
-        let pendingLetter: string | undefined;
-        let rafId: number | null = null;
-
-        const handleIntersect = (entries: IntersectionObserverEntry[]) => {
-            entries.forEach(entry => {
-                if (entry.isIntersecting) {
-                    const letter = entry.target.getAttribute('data-letter');
-                    if (letter) pendingLetter = letter;
-                }
-            });
-            if (pendingLetter !== undefined && rafId === null) {
-                rafId = requestAnimationFrame(() => {
-                    rafId = null;
-                    if (pendingLetter !== undefined) {
-                        setActiveLetter(pendingLetter);
-                        pendingLetter = undefined;
-                    }
-                });
-            }
-        };
-
-        const observer = new IntersectionObserver(handleIntersect, {
-            rootMargin: '-20% 0px -70% 0px',
-            threshold: 0
-        });
-
-        Object.entries(letterRefs.current).forEach(([, el]) => {
-            if (el) observer.observe(el);
-        });
-
-        return () => {
-            observer.disconnect();
-            if (rafId !== null) cancelAnimationFrame(rafId);
-        };
-    }, [artistId, viewMode, sortedLetters]);
-
-    // Letter click handlers
-    const handleLetterClick = (letter: string) => {
-        letterRefs.current[letter]?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-    };
-
-    const handleLetterDoubleClick = (letter: string) => {
-        setFilterLetter(prev => prev === letter ? null : letter);
-    };
-
-    // Dismiss preview helper
-    const dismissPreview = useCallback(() => {
-        setPreviewArtistId(null);
-        isOverPopupRef.current = false;
-    }, []);
-
-    // Hover handlers — debounce preview popup, persist when over popup
-    const handleRowMouseEnter = useCallback((id: string, _el: HTMLElement) => {
-        // Clear any pending dismiss
-        if (dismissTimerRef.current) {
-            clearTimeout(dismissTimerRef.current);
-            dismissTimerRef.current = null;
-        }
-
-        setHoveredArtist(id);
-
-        // If hovering a new artist, switch immediately (or after debounce if first)
-        if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-        hoverTimerRef.current = setTimeout(() => {
-            setPreviewArtistId(id);
-        }, previewArtistId ? 150 : 300);
-    }, [previewArtistId]);
-
-    const handleRowMouseLeave = useCallback(() => {
-        setHoveredArtist(null);
-        if (hoverTimerRef.current) {
-            clearTimeout(hoverTimerRef.current);
-            hoverTimerRef.current = null;
-        }
-
-        // Delay dismiss to allow mouse to travel to popup
-        dismissTimerRef.current = setTimeout(() => {
-            if (!isOverPopupRef.current && !contextMenuOpenRef.current) {
-                dismissPreview();
-            }
-        }, 200);
-    }, [dismissPreview]);
-
-    const handlePopupMouseEnter = useCallback(() => {
-        isOverPopupRef.current = true;
-        if (dismissTimerRef.current) {
-            clearTimeout(dismissTimerRef.current);
-            dismissTimerRef.current = null;
-        }
-    }, []);
-
-    const handlePopupMouseLeave = useCallback(() => {
-        isOverPopupRef.current = false;
-        // Don't dismiss if context menu is open
-        if (contextMenuOpenRef.current) return;
-        dismissTimerRef.current = setTimeout(() => {
-            if (!isOverPopupRef.current && !contextMenuOpenRef.current) {
-                dismissPreview();
-            }
-        }, 200);
-    }, [dismissPreview]);
-
-    // Track context menu open/close — keep popup alive while menu is open
-    const handlePreviewContextMenu = useCallback((e: React.MouseEvent, item: any, type: string) => {
-        contextMenuOpenRef.current = true;
-        onContextMenu?.(e, item, type);
-
-        // Listen for the context menu closing (any click or contextmenu elsewhere)
-        const closeListener = () => {
-            // Small delay so the action can process before we check dismiss
-            setTimeout(() => {
-                contextMenuOpenRef.current = false;
-                // Now check if we should dismiss the popup
-                if (!isOverPopupRef.current) {
-                    dismissTimerRef.current = setTimeout(() => {
-                        if (!isOverPopupRef.current && !contextMenuOpenRef.current) {
-                            dismissPreview();
-                        }
-                    }, 300);
-                }
-            }, 100);
-            document.removeEventListener('click', closeListener);
-            document.removeEventListener('contextmenu', closeListener);
-        };
-
-        // Wait a tick so this click doesn't immediately fire the listener
-        requestAnimationFrame(() => {
-            document.addEventListener('click', closeListener);
-            document.addEventListener('contextmenu', closeListener);
-        });
-    }, [onContextMenu, dismissPreview]);
-
-    // Dismiss preview on scroll
-    useEffect(() => {
-        if (!previewArtistId) return;
-
-        const scrollContainer = document.querySelector('.overflow-y-auto');
-        if (!scrollContainer) return;
-
-        const handleScroll = () => {
-            dismissPreview();
-            setHoveredArtist(null);
-            if (hoverTimerRef.current) {
-                clearTimeout(hoverTimerRef.current);
-                hoverTimerRef.current = null;
-            }
-        };
-
-        scrollContainer.addEventListener('scroll', handleScroll, { passive: true });
-        return () => scrollContainer.removeEventListener('scroll', handleScroll);
-    }, [previewArtistId, dismissPreview]);
-
-    // Cleanup timers
-    useEffect(() => {
-        return () => {
-            if (hoverTimerRef.current) clearTimeout(hoverTimerRef.current);
-            if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
-        };
-    }, []);
-
-    // Play album from preview (fetches tracks then plays)
-    const playAlbumFromPreview = useCallback(async (albumId: string) => {
-        if (!api || !onPlayTrack) return;
-        try {
-            const data = await api.getAlbum(albumId);
-            if (data.tracks.length > 0) {
-                onPlayTrack(data.tracks[0], data.tracks);
-                onToast(`Playing ${data.album?.title || 'album'}`);
-            }
-        } catch (err) {
-            console.error('Failed to play album:', err);
-        }
-    }, [api, onPlayTrack, onToast]);
-
     // Load tracks for an album
     const loadAlbumTracks = async (albumId: string) => {
         if (albumTracks[albumId]) return albumTracks[albumId];
-        if (!api) return [];
 
         setLoadingTracks(albumId);
         try {
-            const data = await api.getAlbum(albumId);
+            const data = await getAlbum(albumId);
             setAlbumTracks(prev => ({ ...prev, [albumId]: data.tracks }));
             return data.tracks;
         } catch (err) {
@@ -614,12 +231,20 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
         }
     };
 
+    const ownAlbums = ownReleases(artistAlbums);
+    // The filter only offers itself when the artist has both downloaded and streaming releases.
+    const hasDownloaded = filterAlbumsByAvailability(artistAlbums, 'downloaded').length > 0;
+    const hasStreaming = filterAlbumsByAvailability(artistAlbums, 'not-downloaded').length > 0;
+    const showAvailability = hasDownloaded && hasStreaming;
+    const activeAvailability: Availability = showAvailability ? availability : 'all';
+    const playableAlbums = filterAlbumsByAvailability(ownAlbums, activeAvailability);
+
     // Play all tracks from artist
     const playAllTracks = async () => {
-        if (!onPlayTrack || artistAlbums.length === 0) return;
+        if (!onPlayTrack || playableAlbums.length === 0) return;
 
         const allTracks: Track[] = [];
-        for (const album of artistAlbums) {
+        for (const album of playableAlbums) {
             const tracks = await loadAlbumTracks(album.id);
             allTracks.push(...tracks);
         }
@@ -632,10 +257,10 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
 
     // Shuffle all tracks
     const shuffleAllTracks = async () => {
-        if (!onPlayTrack || artistAlbums.length === 0) return;
+        if (!onPlayTrack || playableAlbums.length === 0) return;
 
         const allTracks: Track[] = [];
-        for (const album of artistAlbums) {
+        for (const album of playableAlbums) {
             const tracks = await loadAlbumTracks(album.id);
             allTracks.push(...tracks);
         }
@@ -670,247 +295,31 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
         }
     };
 
-    if (!state.isConnected) {
+    if (!hasAnySource) {
         return (
             <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
                 <CloudSlash size={64} weight="light" className="text-white/20 mb-6" />
                 <h2 className="text-2xl font-bold text-white/60 mb-2">Not Connected</h2>
-                <p className="text-white/40 text-sm">Connect to your server in Settings.</p>
+                <p className="text-white/40 text-sm">Connect Navidrome or Spotify in Settings.</p>
             </div>
         );
     }
 
     // ══════════════════════════════════════════════════════════════════════════════
-    // INDEX VIEW — Typographic list with hover preview popup
+    // INDEX VIEW — portrait grid (views/ArtistIndex.tsx)
     // ══════════════════════════════════════════════════════════════════════════════
     if (!artistId) {
-        if (isLoadingArtists && artists.length === 0) {
-            return (
-                <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
-                    <CircleNotch size={48} weight="light" className="text-white/40 animate-spin mb-4" />
-                    <p className="text-white/40 text-sm">Loading artists...</p>
-                </div>
-            );
-        }
-
-        const alphabet = ['A','B','C','D','E','F','G','H','I','J','K','L','M','N','O','P','Q','R','S','T','U','V','W','X','Y','Z','#'];
-
-        // Resolve active artist for background wash (use hoveredArtist for instant bg, fall back to preview)
-        const bgArtistId = hoveredArtist || previewArtistId;
-        const bgEntry = bgArtistId ? filteredArtists.find(a => a.id === bgArtistId) : null;
-
-        // Render a single artist row — shared between list & ABC views
-        const renderArtistRow = (entry: typeof filteredArtists[0], idx: number) => {
-            const isHovered = hoveredArtist === entry.id;
-            return (
-                <div
-                    key={entry.id}
-                    onClick={() => onSelectArtist(entry.id)}
-                    onMouseEnter={(e) => handleRowMouseEnter(entry.id, e.currentTarget)}
-                    onMouseLeave={handleRowMouseLeave}
-                    className="artist-row group cursor-pointer border-b border-white/[0.04] last:border-b-0"
-                    style={{
-                        opacity: 0,
-                        animation: `fade-in 0.3s ease forwards`,
-                        animationDelay: `${Math.min(idx * 15, 600)}ms`,
-                    }}
-                >
-                    <div className="flex items-baseline justify-between py-3 px-1">
-                        <h3
-                            className={`artist-name-type text-[clamp(1.1rem,2.5vw,1.6rem)] font-light leading-tight transition-colors duration-200 ${
-                                isHovered ? 'text-white' : 'text-white/60'
-                            }`}
-                            style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
-                        >
-                            {entry.name}
-                        </h3>
-                        <span className={`text-[10px] font-mono tracking-wider transition-colors duration-200 flex-shrink-0 ml-6 ${
-                            isHovered ? 'text-white/40' : 'text-white/15'
-                        }`}>
-                            {entry.albumCount} {entry.albumCount === 1 ? 'album' : 'albums'}
-                        </span>
-                    </div>
-                </div>
-            );
-        };
-
-        return (
-            <div className="animate-fade-in pb-40 relative">
-                {/* Background wash + preview popup portaled to body to escape overflow/transform containers */}
-                {createPortal(
-                    <>
-                        {bgEntry && bgImageUrl && bgImageUrl !== ARTIST_PLACEHOLDER && (
-                            <div className="artist-bg-wash fixed inset-0 z-0 pointer-events-none">
-                                <img
-                                    src={bgImageUrl}
-                                    className="w-full h-full object-cover"
-                                    style={{ objectPosition: 'center 30%' }}
-                                    alt=""
-                                    decoding="async"
-                                />
-                                <div className="absolute inset-0 bg-black/40" />
-                                <div className="absolute inset-0 bg-gradient-to-t from-[#050505] via-[#050505]/30 to-transparent" />
-                                <div className="absolute inset-0 bg-gradient-to-r from-[#050505]/70 via-[#050505]/20 to-transparent" />
-                            </div>
-                        )}
-                        {previewArtistId && (() => {
-                            const previewEntry = filteredArtists.find(a => a.id === previewArtistId);
-                            if (!previewEntry) return null;
-                            return (
-                                <ArtistPreview
-                                    artistId={previewArtistId}
-                                    artistName={previewEntry.name}
-                                    onPlayAlbum={playAlbumFromPreview}
-                                    onSelectAlbum={(id) => onSelectAlbum?.(id)}
-                                    onPlayTrack={(track, queue) => { onPlayTrack?.(track, queue); onToast(`Playing ${track.title}`); }}
-                                    onContextMenu={handlePreviewContextMenu}
-                                    onNavigate={onSelectArtist}
-                                    onMouseEnter={handlePopupMouseEnter}
-                                    onMouseLeave={handlePopupMouseLeave}
-                                />
-                            );
-                        })()}
-                    </>,
-                    document.body
-                )}
-
-                <div className="relative z-10">
-                    {/* Header */}
-                    <header className="flex items-end justify-between mb-12 sticky top-0 z-20 py-4 mix-blend-difference select-none">
-                        <div>
-                            <h1 className="text-7xl font-medium tracking-tighter text-white mb-2">Artists</h1>
-                            <p className="text-white/50 text-sm tracking-wide font-mono flex items-center gap-3">
-                                <span>{filteredArtists.length} PROFILES</span>
-                                {filterLetter && (
-                                    <>
-                                        <span className="w-1 h-1 rounded-full bg-white/30"></span>
-                                        <button onClick={() => setFilterLetter(null)} className="hover:text-white">
-                                            {filterLetter} ✕
-                                        </button>
-                                    </>
-                                )}
-                            </p>
-                        </div>
-                        <div className="flex items-center gap-2" ref={filterRef}>
-                            <button
-                                onClick={() => { setArtistFilter('all'); setShowFilterDropdown(false); }}
-                                className={`px-6 py-2 rounded-full border text-xs font-bold uppercase transition-colors ${
-                                    artistFilter === 'all'
-                                        ? 'border-white/20 bg-white text-black'
-                                        : 'border-white/10 bg-transparent text-white/50 hover:text-white hover:border-white/40'
-                                }`}
-                            >
-                                All
-                            </button>
-                            <button
-                                onClick={() => setShowFilterDropdown(!showFilterDropdown)}
-                                className={`px-6 py-2 rounded-full border text-xs font-bold uppercase transition-colors ${
-                                    artistFilter !== 'all' || viewMode === 'abc'
-                                        ? 'border-white/20 bg-white text-black'
-                                        : 'border-white/10 bg-transparent text-white/50 hover:text-white hover:border-white/40'
-                                }`}
-                            >
-                                {artistFilter === 'all' && viewMode === 'list' ? 'Filter' : artistFilter === 'solo' ? 'Single' : artistFilter === 'collabs' ? 'Multi' : viewMode === 'abc' ? 'ABC' : 'Filter'}
-                            </button>
-                            {showFilterDropdown && (
-                                <>
-                                    <div className="w-px h-6 bg-white/10 mx-1" />
-                                    <button
-                                        onClick={() => { setArtistFilter('solo'); setShowFilterDropdown(false); }}
-                                        className={`px-5 py-2 rounded-full text-xs font-bold uppercase transition-colors ${
-                                            artistFilter === 'solo' ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20 hover:text-white'
-                                        }`}
-                                    >
-                                        Single
-                                    </button>
-                                    <button
-                                        onClick={() => { setArtistFilter('collabs'); setShowFilterDropdown(false); }}
-                                        className={`px-5 py-2 rounded-full text-xs font-bold uppercase transition-colors ${
-                                            artistFilter === 'collabs' ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20 hover:text-white'
-                                        }`}
-                                    >
-                                        Multi
-                                    </button>
-                                    <button
-                                        onClick={() => { setViewMode(viewMode === 'abc' ? 'list' : 'abc'); setShowFilterDropdown(false); }}
-                                        className={`px-5 py-2 rounded-full text-xs font-bold uppercase transition-colors ${
-                                            viewMode === 'abc' ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20 hover:text-white'
-                                        }`}
-                                    >
-                                        ABC
-                                    </button>
-                                </>
-                            )}
-                        </div>
-                    </header>
-
-                    {/* A-Z rail — thin, right edge, only in ABC view */}
-                    {viewMode === 'abc' && (
-                        <div className="fixed right-3 top-1/2 -translate-y-1/2 z-50 flex flex-col items-center">
-                            {alphabet.map((letter) => {
-                                const hasArtists = availableLetters.has(letter);
-                                const isActive = activeLetter === letter;
-                                const isFiltered = filterLetter === letter;
-
-                                return (
-                                    <button
-                                        key={letter}
-                                        onClick={() => handleLetterClick(letter)}
-                                        onDoubleClick={() => handleLetterDoubleClick(letter)}
-                                        className={`w-5 h-[18px] text-[9px] font-mono flex items-center justify-center transition-colors duration-100
-                                            ${isFiltered ? 'bg-white text-black rounded-sm' : ''}
-                                            ${isActive && !isFiltered ? 'text-white' : ''}
-                                            ${hasArtists && !isActive && !isFiltered ? 'text-white/30 hover:text-white/70' : ''}
-                                            ${!hasArtists ? 'text-white/[0.08]' : ''}
-                                        `}
-                                    >
-                                        {letter}
-                                    </button>
-                                );
-                            })}
-                        </div>
-                    )}
-
-                    {/* Artist List */}
-                    {filteredArtists.length === 0 ? (
-                        <div className="flex flex-col items-center justify-center min-h-[40vh]">
-                            <p className="text-white/40 text-sm">No artists found.</p>
-                        </div>
-                    ) : viewMode === 'list' ? (
-                        /* Clean typographic list */
-                        <div className="max-w-3xl">
-                            {filteredArtists.map((entry, idx) => renderArtistRow(entry, idx))}
-                        </div>
-                    ) : (
-                        /* ABC grouped — same typographic list, with letter headers */
-                        <div className="max-w-3xl pr-8">
-                            {sortedLetters.map(letter => (
-                                <div
-                                    key={letter}
-                                    ref={el => { letterRefs.current[letter] = el; }}
-                                    data-letter={letter}
-                                    className="mb-10"
-                                >
-                                    <div className="sticky top-20 z-10 mb-2 flex items-center gap-4">
-                                        <span className="text-5xl font-extralight text-white/[0.08] leading-none">{letter}</span>
-                                        <div className="flex-1 h-px bg-white/[0.04]" />
-                                    </div>
-                                    {groupedArtists[letter]?.map((entry, idx) => renderArtistRow(entry, idx))}
-                                </div>
-                            ))}
-                        </div>
-                    )}
-                </div>
-            </div>
-        );
+        return <ArtistIndex onSelectArtist={onSelectArtist} onPlayTrack={onPlayTrack} onContextMenu={onContextMenu} onToast={onToast} />;
     }
 
     // ══════════════════════════════════════════════════════════════════════════════
     // DETAIL VIEW — Name left, portrait right, editorial scroll
     // ══════════════════════════════════════════════════════════════════════════════
+    // The hero renders from the cached list entry immediately; only when the
+    // artist is not in the library at all do we wait for the fetch.
     const artist = artistForInfo;
 
-    if (isLoadingArtist) {
+    if (!artist && isLoadingArtist) {
         return (
             <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
                 <CircleNotch size={32} weight="light" className="text-white/40 animate-spin" />
@@ -926,22 +335,22 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
         );
     }
 
-    const totalTracks = artistAlbums.reduce((acc, a) => acc + (a.trackCount || 0), 0);
+    const totalTracks = ownAlbums.reduce((acc, a) => acc + (a.trackCount || 0), 0);
     const currentlyPlayingAlbum = audioState.currentTrack ? artistAlbums.find(a =>
         albumTracks[a.id]?.some(t => t.id === audioState.currentTrack?.id)
     ) : null;
 
-    // Get years active
-    const years = artistAlbums.map(a => a.year).filter(Boolean).sort();
-    const firstYear = years[0];
-    const lastYear = years[years.length - 1];
-    const yearsActive = firstYear && lastYear && firstYear !== lastYear
-        ? `${firstYear}–${lastYear}`
-        : firstYear || null;
-
-    const sortedAlbums = artistAlbums
-        .slice()
-        .sort((a, b) => parseInt(a.year || '0') - parseInt(b.year || '0'));
+    // The list entry carries the merged alternates; the fetched detail comes from one source.
+    const listEntry = artists.find(a => a.id === artistId);
+    const mergedArtist: Artist = { ...artist, alternates: listEntry?.alternates ?? artist.alternates };
+    // Sources · years active · album count (artistCrumb's leading "ARTIST" is the page itself).
+    const crumbs = [
+        ...artistCrumb(artistSources([listEntry, artist, ...artistAlbums]), artistAlbums).slice(1),
+        ...(totalTracks ? [`${totalTracks} tracks`] : []),
+        ...(artistInfo?.origin ? [artistInfo.origin] : []),
+    ];
+    // Releases are in (or failed) for this id: the first render after a new id still has the old flags.
+    const albumsReady = artistSourceReady && !isLoadingArtist && loadedArtistRef.current === artistId;
 
     return (
         <div className="artist-detail-view animate-fade-in -mx-10 -mt-4 pb-40">
@@ -953,6 +362,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                         <div className="w-64 h-80 lg:w-80 lg:h-[400px] xl:w-96 xl:h-[480px] overflow-hidden shadow-2xl shadow-black/50 relative">
                             <ArtistImage
                                 artistName={artist.name}
+                                src={artist.cover}
                                 className={`w-full h-full object-cover object-top transition-opacity duration-700 ${imageLoaded ? 'opacity-100' : 'opacity-0'}`}
                                 alt={artist.name}
                             />
@@ -962,28 +372,19 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                     {/* Artist metadata — breathes alongside the photo */}
                     <div className="flex-1 min-w-0 pt-4 lg:pt-8">
                         {/* Tiny metadata crumbs — matching album page style */}
-                        <div className="flex items-center gap-2.5 mb-5 flex-wrap">
-                            <span className="text-[10px] font-mono tracking-wider text-white/25">{artistAlbums.length} albums</span>
-                            <span className="w-0.5 h-0.5 rounded-full bg-white/15" />
-                            <span className="text-[10px] font-mono tracking-wider text-white/25">{totalTracks} tracks</span>
-                            {(artistInfo?.formed || yearsActive) && (
-                                <>
-                                    <span className="w-0.5 h-0.5 rounded-full bg-white/15" />
-                                    <span className="text-[11px] font-mono tracking-wide text-white/35">{artistInfo?.formed?.slice(0, 4) || yearsActive}</span>
-                                </>
-                            )}
-                            {artistInfo?.origin && (
-                                <>
-                                    <span className="w-0.5 h-0.5 rounded-full bg-white/15" />
-                                    <span className="text-[10px] font-mono tracking-wider text-white/25">{artistInfo.origin}</span>
-                                </>
-                            )}
+                        <div className="flex items-center gap-2.5 mb-5 flex-wrap uppercase">
+                            {crumbs.map((part, i) => (
+                                <React.Fragment key={i}>
+                                    {i > 0 && <span className="w-0.5 h-0.5 rounded-full bg-white/15" />}
+                                    <span className="text-[10px] font-mono tracking-wider text-white/25">{part}</span>
+                                </React.Fragment>
+                            ))}
                         </div>
 
                         {/* Name */}
                         <h1
                             className="text-4xl sm:text-5xl lg:text-6xl xl:text-7xl font-light text-white leading-[0.95] tracking-tight mb-4 max-w-2xl"
-                            style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                            style={{ fontFamily: 'var(--font-serif)' }}
                         >
                             {artist.name}
                         </h1>
@@ -1022,7 +423,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                             <div className="max-w-lg">
                                 <p
                                     className={`text-sm text-white/35 leading-relaxed ${!showFullBio ? 'line-clamp-3' : ''}`}
-                                    style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                                    style={{ fontFamily: 'var(--font-serif)' }}
                                 >
                                     {artistInfo.bio}
                                 </p>
@@ -1040,34 +441,52 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                 </div>
             </div>
 
-            {/* ═══════════════ DISCOGRAPHY — Chronological grid ═══════════════ */}
-            {sortedAlbums.length > 0 && (
-                <div className="px-10 lg:px-14 pb-20">
-                    <div className="flex items-center gap-3 mb-8">
-                        <span className="text-[10px] font-mono uppercase tracking-[0.3em] text-white/20">Discography</span>
-                        <span className="text-[10px] font-mono text-white/10">{sortedAlbums.length}</span>
-                    </div>
-
-                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-8">
-                        {sortedAlbums.map((album) => (
-                            <AlbumCard
-                                key={album.id}
-                                album={album}
-                                artistName={artist.name}
-                                isPlaying={currentlyPlayingAlbum?.id === album.id}
-                                onPlay={() => playAlbum(album.id)}
-                                onSelect={() => onSelectAlbum?.(album.id)}
-                                isExpanded={expandedAlbum === album.id}
-                                onToggle={() => toggleAlbumExpand(album.id)}
-                                tracks={albumTracks[album.id] || []}
-                                isLoadingTracks={loadingTracks === album.id}
-                                onPlayTrack={onPlayTrack}
-                                currentTrackId={audioState.currentTrack?.id}
-                            />
-                        ))}
-                    </div>
+            {/* ═══════════════ AVAILABILITY — one filter for top tracks and releases ═══════════════ */}
+            {showAvailability && (
+                <div className="px-10 lg:px-14 pb-12 flex items-center gap-2 flex-wrap">
+                    {AVAILABILITY_ORDER.map(f => (
+                        <button key={f} onClick={() => setAvailability(f)} aria-pressed={activeAvailability === f} className={pillClass(activeAvailability === f)}>
+                            {AVAILABILITY_LABEL[f]}
+                        </button>
+                    ))}
                 </div>
             )}
+
+            {/* ═══════════════ TOP TRACKS ═══════════════ */}
+            <ArtistTopTracks
+                key={`top-${artist.id}`}
+                artist={mergedArtist}
+                ownAlbums={ownAlbums}
+                albumsReady={albumsReady}
+                availability={activeAvailability}
+                currentTrackId={audioState.currentTrack?.id}
+                onPlayTrack={onPlayTrack}
+                onContextMenu={onContextMenu}
+                onNavigateArtist={onSelectArtist}
+            />
+
+            {/* ═══════════════ DISCOGRAPHY — Albums / Singles & EPs / Appears On, each chronological ═══════════════ */}
+            <ArtistDiscography
+                key={`disc-${artist.id}`}
+                albums={filterAlbumsByAvailability(artistAlbums, activeAvailability)}
+                filtered={activeAvailability !== 'all'}
+                renderAlbum={(album) => (
+                    <AlbumCard
+                        key={album.id}
+                        album={album}
+                        artistName={artist.name}
+                        isPlaying={currentlyPlayingAlbum?.id === album.id}
+                        onPlay={() => playAlbum(album.id)}
+                        onSelect={() => onSelectAlbum?.(album.id)}
+                        isExpanded={expandedAlbum === album.id}
+                        onToggle={() => toggleAlbumExpand(album.id)}
+                        tracks={albumTracks[album.id] || []}
+                        isLoadingTracks={loadingTracks === album.id}
+                        onPlayTrack={onPlayTrack}
+                        currentTrackId={audioState.currentTrack?.id}
+                    />
+                )}
+            />
 
             {/* ═══════════════ SIMILAR ARTISTS ═══════════════ */}
             {artistInfo?.similarArtists && artistInfo.similarArtists.length > 0 && (
@@ -1079,7 +498,7 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                                 <span
                                     key={similar.name}
                                     className="text-white/40 hover:text-white transition-colors text-sm"
-                                    style={{ fontFamily: "'Playfair Display', Georgia, serif" }}
+                                    style={{ fontFamily: 'var(--font-serif)' }}
                                 >
                                     <ArtistLink artistName={similar.name} onNavigate={(id) => onSelectArtist(id)} />
                                 </span>
@@ -1089,6 +508,141 @@ export const ArtistView: React.FC<ArtistViewProps> = ({ artistId, onSelectArtist
                 </div>
             )}
 
+        </div>
+    );
+};
+
+
+// ═══════════════════════════════════════════════════════════════════════════════
+// Detail page sections (top tracks, discography)
+// ═══════════════════════════════════════════════════════════════════════════════
+
+/** The section header, same label as the album and playlist pages: mono caps, faint count/note. */
+const DetailSectionLabel: React.FC<{ label: string; note?: React.ReactNode; children?: React.ReactNode }> = ({ label, note, children }) => (
+    <div className="flex items-center gap-3 mb-8 flex-wrap">
+        <span className="text-[10px] font-mono uppercase tracking-[0.3em] text-white/20">{label}</span>
+        {note !== undefined && note !== '' && <span className="text-[10px] font-mono text-white/10">{note}</span>}
+        {children}
+    </div>
+);
+
+/** policy: rows before "Show more" (which opens TOP_TRACKS_MAX). */
+const TOP_TRACKS_SHOWN = 5;
+
+const ArtistTopTracks: React.FC<{
+    artist: Artist;
+    ownAlbums: Album[];
+    albumsReady: boolean;
+    availability: Availability;
+    currentTrackId?: string;
+    onPlayTrack?: (track: Track, queue?: Track[]) => void;
+    onContextMenu?: (e: React.MouseEvent, item: any, type: string) => void;
+    onNavigateArtist: (id: string) => void;
+}> = ({ artist, ownAlbums, albumsReady, availability, currentTrackId, onPlayTrack, onContextMenu, onNavigateArtist }) => {
+    const { tracks: allTracks, origin, albumTitle, isLoading } = useArtistTopTracks(artist, ownAlbums, albumsReady);
+    const tracks = filterTracksByAvailability(allTracks, availability);
+    const [expanded, setExpanded] = useState(false);
+    if (!isLoading && tracks.length === 0) return null;
+    const shown = tracks.slice(0, expanded ? TOP_TRACKS_MAX : TOP_TRACKS_SHOWN);
+    // Fallback sources say where the list came from.
+    const label = origin === 'liked' ? 'Your liked tracks' : origin === 'album' ? 'From the record' : 'Top tracks';
+    const note = origin === 'album' ? albumTitle : undefined;
+
+    return (
+        <div className="px-10 lg:px-14 pb-16">
+            <div className="max-w-2xl">
+                <DetailSectionLabel label={label} note={note} />
+                {isLoading && tracks.length === 0 ? (
+                    <div className="flex items-center gap-2 py-4">
+                        <CircleNotch size={14} weight="light" className="animate-spin text-white/30" />
+                        <span className="text-xs text-white/30">Loading tracks...</span>
+                    </div>
+                ) : (
+                    <div className="space-y-0.5">
+                        {shown.map((track, i) => {
+                            const isCurrent = currentTrackId === track.id;
+                            return (
+                                <button
+                                    key={track.id}
+                                    onClick={() => onPlayTrack?.(track, tracks)}
+                                    onContextMenu={(e) => onContextMenu?.(e, track, 'Track')}
+                                    className={`w-full flex items-center gap-3 py-2 px-2 -mx-2 text-left group/track hover:bg-white/[0.04] rounded transition-colors ${isCurrent ? 'text-white' : 'text-white/60'}`}
+                                >
+                                    <span className={`text-[10px] font-mono w-5 text-right flex-shrink-0 ${isCurrent ? 'text-white' : 'text-white/20'}`}>
+                                        {isCurrent ? <span className="inline-block w-1.5 h-1.5 rounded-full bg-white" /> : String(i + 1).padStart(2, '0')}
+                                    </span>
+                                    <span className="min-w-0 flex-1 flex items-baseline gap-3">
+                                        <span className="text-sm truncate group-hover/track:text-white transition-colors">{track.title}</span>
+                                        {hasOtherCredits(track, artist) && (
+                                            <span className="text-xs text-white/30 truncate shrink-[2]" onClick={(e) => e.stopPropagation()}>
+                                                <TrackArtists track={track} onNavigate={onNavigateArtist} />
+                                            </span>
+                                        )}
+                                    </span>
+                                    <SourceDot source={track.source} className="flex-shrink-0" />
+                                    <span className="text-[10px] font-mono text-white/20 flex-shrink-0">{track.duration}</span>
+                                </button>
+                            );
+                        })}
+                    </div>
+                )}
+                {tracks.length > TOP_TRACKS_SHOWN && (
+                    <button
+                        onClick={() => setExpanded(v => !v)}
+                        className="mt-4 text-[10px] font-mono text-white/25 hover:text-white/50 transition-colors uppercase tracking-wider"
+                    >
+                        {expanded ? 'Show less' : 'Show more'}
+                    </button>
+                )}
+            </div>
+        </div>
+    );
+};
+
+/**
+ * Albums / Singles & EPs / Appears On, each chronological, with kind chips
+ * (only kinds the releases have) filtering all sections.
+ */
+const ArtistDiscography: React.FC<{ albums: Album[]; filtered: boolean; renderAlbum: (album: Album) => React.ReactNode }> = ({ albums, filtered, renderAlbum }) => {
+    const [kind, setKind] = useState<ReleaseKind | 'all'>('all');
+    const kinds = useMemo(() => kindCounts(albums), [albums]);
+    const active = kind !== 'all' && kinds.some(k => k.kind === kind) ? kind : 'all';
+    const sections = useMemo(() => {
+        // Chronological (oldest first) within each section, as the page always sorted.
+        const sorted = albums
+            .filter(a => active === 'all' || releaseKind(a) === active)
+            .sort((a, b) => parseInt(a.year || '0') - parseInt(b.year || '0'));
+        return RELEASE_SECTIONS
+            .map(section => ({ ...section, albums: sorted.filter(a => releaseSection(a) === section.id) }))
+            .filter(section => section.albums.length > 0);
+    }, [albums, active]);
+
+    if (albums.length === 0) {
+        return filtered ? <p className="px-10 lg:px-14 pb-20 text-xs font-mono text-white/25">Nothing in this view.</p> : null;
+    }
+
+    const chip = (id: ReleaseKind | 'all', label: string, count: number) => (
+        <button key={id} onClick={() => setKind(id)} aria-pressed={active === id} className={pillClass(active === id)}>
+            {label} <span className="text-white/30 ml-1">{count}</span>
+        </button>
+    );
+
+    return (
+        <div className="px-10 lg:px-14 pb-20">
+            {kinds.length > 1 && (
+                <div className="flex items-center gap-2 flex-wrap mb-10">
+                    {chip('all', 'All', albums.length)}
+                    {kinds.map(k => chip(k.kind, RELEASE_KIND_LABEL[k.kind], k.count))}
+                </div>
+            )}
+            {sections.map(section => (
+                <div key={section.id} className="mb-14 last:mb-0">
+                    <DetailSectionLabel label={section.label} note={section.albums.length} />
+                    <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-x-5 gap-y-8">
+                        {section.albums.map(renderAlbum)}
+                    </div>
+                </div>
+            ))}
         </div>
     );
 };

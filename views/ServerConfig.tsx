@@ -1,9 +1,14 @@
 import React, { useState, useRef, useEffect } from 'react';
+import { NowPlayingSettingsSection } from '../components/NowPlayingSettings';
 import { invoke } from '@tauri-apps/api/core';
-import { CircleNotch, Warning, ShieldWarning, Trash, Upload, Folder } from '@phosphor-icons/react';
+import { CircleNotch, Warning, ShieldWarning, Trash, Upload, Folder, SpotifyLogo } from '@phosphor-icons/react';
 import { ChromeIcon } from '../components/ChromeIcon';
 import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
 import { PluginDefinition } from '../types';
+import { PluginProvider } from '../context/PluginContext';
+import { PluginSilentBoundary } from '../components/PluginServices';
+import { SpotifyAppSetup, SpotifyClientIdField } from '../components/SpotifyAppSetup';
 
 interface ServerConfigProps {
     onClose: () => void;
@@ -15,6 +20,7 @@ interface ServerConfigProps {
     onDeletePlugin: (id: string) => void;
     onImportPlugin: (file: File) => void;
     onImportPluginFolder: (files: FileList) => void;
+    onRunSetup: () => void;
 }
 
 export const ServerConfig: React.FC<ServerConfigProps> = ({
@@ -27,8 +33,10 @@ export const ServerConfig: React.FC<ServerConfigProps> = ({
     onDeletePlugin,
     onImportPlugin,
     onImportPluginFolder,
+    onRunSetup,
 }) => {
     const { state, connect, disconnect } = useServer();
+    const { spotify, spotifyLogin, spotifyLogout } = useLibrary();
 
     const [serverUrl, setServerUrl] = useState('');
     const [username, setUsername] = useState('');
@@ -123,7 +131,8 @@ export const ServerConfig: React.FC<ServerConfigProps> = ({
         <div className="animate-fade-in w-full max-w-2xl pb-40">
             {/* Page title */}
             <h1 className="text-5xl font-medium text-white tracking-tighter mb-2">Settings</h1>
-            <p className="text-white/30 text-lg mb-16">Server connection and plugins.</p>
+            <p className="text-white/30 text-lg mb-3">Sources, now playing, downloads and plugins.</p>
+            <button onClick={onRunSetup} className="text-sm text-purple-300 hover:text-purple-200 transition-colors mb-16">Run setup again</button>
 
             {/* ── Server section ── */}
             <section className="mb-16">
@@ -240,7 +249,96 @@ export const ServerConfig: React.FC<ServerConfigProps> = ({
                 )}
             </section>
 
+            {/* ── Spotify section ── */}
+            <section className="mb-16">
+                <h2 className="text-sm font-bold tracking-[0.2em] text-white/40 uppercase mb-6">Spotify</h2>
+
+                {spotify.status === 'checking' ? (
+                    <div className="flex items-center gap-3 text-white/30 text-sm">
+                        <CircleNotch size={14} weight="bold" className="animate-spin" /> Checking Spotify account...
+                    </div>
+                ) : spotify.status === 'signed-in' ? (
+                    <div className="space-y-6">
+                        <div className="flex items-center gap-4">
+                            <div className="w-10 h-10 rounded-full bg-purple-500 flex items-center justify-center text-black flex-shrink-0">
+                                <SpotifyLogo size={22} weight="fill" />
+                            </div>
+                            <div className="min-w-0">
+                                <p className="text-white font-medium">Spotify</p>
+                                <p className="text-white/30 text-sm truncate">Connected as {spotify.user ?? 'Spotify user'}</p>
+                            </div>
+                            <div className="ml-auto flex items-center gap-2">
+                                <span className="text-xs text-purple-400 font-medium px-2 py-1 bg-purple-500/10 rounded-full">Connected</span>
+                            </div>
+                        </div>
+
+                        {spotify.needsRelogin && (
+                            <div className="flex items-center gap-3 p-4 border border-amber-500/20 rounded-xl bg-amber-500/5">
+                                <Warning size={16} className="text-amber-400 flex-shrink-0" />
+                                <p className="text-amber-400 text-sm flex-1">GuteMusik needs new Spotify permissions (saving to your library). Reconnect once.</p>
+                                <button
+                                    onClick={() => { void spotifyLogin(); }}
+                                    className="px-4 py-2 text-sm bg-amber-500/20 text-amber-400 rounded-lg font-medium hover:bg-amber-500/30 transition-colors flex-shrink-0"
+                                >
+                                    Reconnect
+                                </button>
+                            </div>
+                        )}
+
+                        <details className="group">
+                            <summary className="text-sm text-white/30 hover:text-white cursor-pointer list-none transition-colors">Spotify app client ID</summary>
+                            <div className="mt-4"><SpotifyClientIdField /></div>
+                        </details>
+
+                        <button
+                            onClick={() => { void spotifyLogout(); }}
+                            className="text-sm text-white/30 hover:text-red-400 transition-colors"
+                        >
+                            Disconnect
+                        </button>
+                    </div>
+                ) : (
+                    <div className="space-y-5">
+                        {spotify.clientIdSet ? (
+                            <>
+                                <p className="text-white/50 text-sm">Connect Spotify Premium to see your Spotify library next to Navidrome.</p>
+                                <details>
+                                    <summary className="text-sm text-white/30 hover:text-white cursor-pointer list-none transition-colors">Spotify app client ID</summary>
+                                    <div className="mt-4"><SpotifyClientIdField /></div>
+                                </details>
+                            </>
+                        ) : (
+                            <SpotifyAppSetup />
+                        )}
+                        <button
+                            onClick={() => { void spotifyLogin(); }}
+                            disabled={!spotify.clientIdSet || spotify.status === 'signing-in'}
+                            className="w-full py-3.5 bg-white text-black rounded-xl font-bold hover:bg-white/90 transition-colors flex items-center justify-center gap-2 disabled:opacity-50"
+                        >
+                            {spotify.status === 'signing-in' ? (
+                                <>
+                                    <CircleNotch size={16} weight="bold" className="animate-spin" /> Waiting for Spotify in your browser
+                                </>
+                            ) : (
+                                <>
+                                    <ChromeIcon name="power" size={16} /> Connect
+                                </>
+                            )}
+                        </button>
+                    </div>
+                )}
+
+                {spotify.error && (
+                    <div className="mt-5 p-3 bg-red-500/10 border border-red-500/20 rounded-xl flex items-center gap-3">
+                        <Warning size={16} className="text-red-400 flex-shrink-0" />
+                        <p className="text-red-400 text-sm">{spotify.error}</p>
+                    </div>
+                )}
+            </section>
+
             {/* ── Downloads section ── */}
+            <NowPlayingSettingsSection />
+
             <section className="mb-16">
                 <h2 className="text-sm font-bold tracking-[0.2em] text-white/40 uppercase mb-6">Downloads</h2>
 
@@ -448,7 +546,11 @@ export const ServerConfig: React.FC<ServerConfigProps> = ({
                                     {isEnabled && plugin.settings && (
                                         <div className="px-4 pb-4 pt-0 -mt-1 ml-12">
                                             <div className="bg-white/[0.02] border border-white/5 rounded-xl p-4">
-                                                <plugin.settings />
+                                                <PluginSilentBoundary id={plugin.id} part="settings">
+                                                    <PluginProvider pluginId={plugin.id} permissions={plugin.permissions} live={false}>
+                                                        <plugin.settings />
+                                                    </PluginProvider>
+                                                </PluginSilentBoundary>
                                             </div>
                                         </div>
                                     )}

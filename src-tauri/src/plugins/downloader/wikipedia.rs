@@ -7,6 +7,16 @@ use std::collections::HashMap;
 
 const WP_USER_AGENT: &str = "GuteMusik/1.0 (https://github.com/gutemusik)";
 
+fn wp_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(WP_USER_AGENT)
+            .build()
+            .expect("Failed to build Wikipedia HTTP client")
+    })
+}
+
 /// An album extracted from a Wikipedia discography section.
 #[derive(Debug, Clone)]
 pub struct WikiAlbum {
@@ -53,10 +63,8 @@ async fn try_fetch_page(page_title: &str) -> Option<Vec<WikiAlbum>> {
         "https://en.wikipedia.org/w/api.php?action=parse&page={page_title}&prop=wikitext&format=json&redirects=1"
     );
 
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = wp_client()
         .get(&url)
-        .header("User-Agent", WP_USER_AGENT)
         .send()
         .await
         .ok()?;

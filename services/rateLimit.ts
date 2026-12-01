@@ -9,6 +9,7 @@ interface QueuedRequest<T> {
   fn: () => Promise<T>;
   resolve: (value: T) => void;
   reject: (error: Error) => void;
+  signal?: AbortSignal;
 }
 
 interface SourceQueue {
@@ -45,6 +46,11 @@ async function processQueue(sourceName: string): Promise<void> {
   while (sourceQueue.queue.length > 0) {
     const request = sourceQueue.queue.shift();
     if (!request) continue;
+    // Dropped while queued (the caller moved on): reject without spending a slot.
+    if (request.signal?.aborted) {
+      request.reject(new DOMException('Aborted', 'AbortError'));
+      continue;
+    }
 
     const now = Date.now();
     const timeSinceLastRequest = now - sourceQueue.lastRequestTime;
@@ -73,7 +79,8 @@ async function processQueue(sourceName: string): Promise<void> {
  */
 export function rateLimitedFetch<T>(
   sourceName: string,
-  fn: () => Promise<T>
+  fn: () => Promise<T>,
+  signal?: AbortSignal
 ): Promise<T> {
   const sourceQueue = getOrCreateQueue(sourceName);
 
@@ -82,6 +89,7 @@ export function rateLimitedFetch<T>(
       fn,
       resolve: resolve as (value: unknown) => void,
       reject,
+      signal,
     });
     processQueue(sourceName);
   });

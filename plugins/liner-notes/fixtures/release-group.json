@@ -1,0 +1,10 @@
+{
+  "id": "rg-lowtide",
+  "title": "Low Tide Hymns",
+  "primary-type": "Album",
+  "first-release-date": "2009-10-12",
+  "relations": [
+    { "type": "wikipedia", "target-type": "url", "direction": "forward", "attributes": [], "url": { "resource": "https://de.wikipedia.org/wiki/Low_Tide_Hymns" } },
+    { "type": "wikidata", "target-type": "url", "direction": "forward", "attributes": [], "url": { "resource": "https://www.wikidata.org/wiki/Q4242" } }
+  ]
+}

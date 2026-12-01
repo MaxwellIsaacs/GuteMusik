@@ -12,7 +12,7 @@ const SINGLE_ARTIST_PATTERNS = [
 ];
 
 // Known single artists that look like multiple artists
-const KNOWN_SINGLE_ARTISTS = new Set([
+export const KNOWN_SINGLE_ARTISTS = new Set([
   'tyler, the creator',
   'earth, wind & fire',
   'earth wind & fire',

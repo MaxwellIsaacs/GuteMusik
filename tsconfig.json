@@ -11,7 +11,8 @@
     ],
     "skipLibCheck": true,
     "types": [
-      "node"
+      "node",
+      "vite/client"
     ],
     "moduleResolution": "bundler",
     "isolatedModules": true,
@@ -19,6 +20,12 @@
     "allowJs": true,
     "jsx": "react-jsx",
     "paths": {
+      "@gutemusik/sdk": [
+        "./plugin-sdk/index.ts"
+      ],
+      "@gutemusik/sdk/testing": [
+        "./plugin-sdk/testing.ts"
+      ],
       "@/*": [
         "./*"
       ]

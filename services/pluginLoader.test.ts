@@ -48,6 +48,10 @@ import {
   loadInstalledPlugins,
   getDynamicPlugins,
   removePlugin,
+  executePluginCode,
+  installPlugin,
+  validateManifest,
+  getPluginLoadError,
 } from './pluginLoader';
 
 const INSTALLED_PLUGINS_KEY = 'gutemusik:installed-plugins';
@@ -248,29 +252,73 @@ describe('pluginLoader', () => {
     expect(window.GuteMusik.useCallback).toBeDefined();
     expect(window.GuteMusik.useRef).toBeDefined();
     expect(window.GuteMusik.useMemo).toBeDefined();
-    expect(window.GuteMusik.invoke).toBeDefined();
-    expect(window.GuteMusik.listen).toBeDefined();
     expect(window.GuteMusik.createElement).toBeDefined();
     expect(window.GuteMusik.registerPlugin).toBeTypeOf('function');
     expect(window.GuteMusik.usePluginAPI).toBeDefined();
   });
 
   // 8. test_execute_plugin_code
-  it('should create script element when executing plugin code via loadInstalledPlugins', () => {
+  it('runs installed plugin code (no inline <script>, which the CSP blocks) and registers it', () => {
+    initPluginAPI();
     const storedPlugins: InstalledPlugin[] = [
       {
         manifest: { id: 'script-plugin', name: 'Script Plugin', version: '1.0.0' },
-        code: 'console.log("hello")',
+        code: 'const React = window.GuteMusik.React; window.GuteMusik.registerPlugin({ id: "script-plugin", label: "S", icon: "star", view: () => null });',
         installedAt: 1000,
       },
     ];
-
     localStorageMock.getItem.mockReturnValue(JSON.stringify(storedPlugins));
 
-    loadInstalledPlugins();
+    const loaded = loadInstalledPlugins();
 
-    expect(document.createElement).toHaveBeenCalledWith('script');
-    expect(mockScript.setAttribute).toHaveBeenCalledWith('data-plugin-id', 'script-plugin');
-    expect(mockAppendChild).toHaveBeenCalled();
+    expect(loaded.map(p => p.id)).toContain('script-plugin');
+    expect(mockAppendChild).not.toHaveBeenCalled();
+    expect(getPluginLoadError('script-plugin')).toBeUndefined();
+  });
+
+  it('keeps top-level declarations private, so two plugins can both declare `const React`', () => {
+    initPluginAPI();
+    const code = (id: string) => `const React = window.GuteMusik.React; window.GuteMusik.registerPlugin({ id: "${id}", label: "${id}", icon: "star", view: () => null });`;
+    expect(executePluginCode({ manifest: { id: 'a', name: 'A', version: '1' }, code: code('a'), installedAt: 0 }).ok).toBe(true);
+    expect(executePluginCode({ manifest: { id: 'b', name: 'B', version: '1' }, code: code('b'), installedAt: 0 }).ok).toBe(true);
+  });
+
+  it('reports a throwing plugin instead of failing silently', () => {
+    initPluginAPI();
+    const r = executePluginCode({ manifest: { id: 'boom', name: 'Boom', version: '1' }, code: 'throw new Error("kaput")', installedAt: 0 });
+    expect(r.ok).toBe(false);
+    expect(r.error).toContain('kaput');
+    expect(getPluginLoadError('boom')).toContain('kaput');
+  });
+
+  it('applies manifest permissions when the definition has none', () => {
+    initPluginAPI();
+    const code = 'window.GuteMusik.registerPlugin({ id: "perm", label: "P", icon: "star", view: () => null });';
+    executePluginCode({ manifest: { id: 'perm', name: 'P', version: '1', permissions: ['ui', 'storage'] }, code, installedAt: 0 });
+    expect(getDynamicPlugins().find(p => p.id === 'perm')?.permissions).toEqual(['ui', 'storage']);
+  });
+
+  it('installPlugin refuses (and does not persist) a plugin whose registerPlugin id differs from the manifest', () => {
+    initPluginAPI();
+    const code = 'window.GuteMusik.registerPlugin({ id: "other-id", label: "X", icon: "star", view: () => null });';
+    const r = installPlugin({ id: 'mine', name: 'Mine', version: '1.0.0' }, code);
+    expect(r.success).toBe(false);
+    expect(r.error).toContain('does not match manifest id');
+    expect(localStorageMock.setItem).not.toHaveBeenCalled();
+    expect(getDynamicPlugins().some(p => p.id === 'other-id')).toBe(false);
+  });
+
+  it('installPlugin rejects a bad manifest id before running any code', () => {
+    initPluginAPI();
+    expect(validateManifest({ id: 'My Plugin', name: 'x', version: '1' })).toContain('lowercase');
+    expect(installPlugin({ id: 'My Plugin', name: 'x', version: '1' }, 'throw 1').success).toBe(false);
+  });
+
+  it('installPlugin persists a plugin that registers correctly', () => {
+    initPluginAPI();
+    const code = 'window.GuteMusik.registerPlugin({ id: "good", label: "G", icon: "star", view: () => null });';
+    expect(installPlugin({ id: 'good', name: 'Good', version: '1.0.0' }, code)).toMatchObject({ success: true });
+    const saved = JSON.parse(localStorageMock.setItem.mock.calls.at(-1)![1]);
+    expect(saved.map((p: InstalledPlugin) => p.manifest.id)).toEqual(['good']);
   });
 });

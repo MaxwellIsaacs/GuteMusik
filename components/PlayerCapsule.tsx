@@ -1,12 +1,48 @@
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import { ChromeIcon } from './ChromeIcon';
-import { useAudio } from '../context/AudioContext';
+import { useAudio, useAudioProgress, useAudioProgressRef } from '../context/AudioContext';
 import { useServer } from '../context/ServerContext';
-import { formatTime } from '@erggoed/ui';
+import { useLibrary } from '../context/LibraryContext';
+import { formatTime } from '../utils/formatTime';
 import { useAlbumCover } from '../hooks/useAlbumCover';
-import { ArtistLink } from './ArtistLink';
+import { TrackArtists } from './ArtistLink';
 import { WebviewWindow } from '@tauri-apps/api/webviewWindow';
 import { getCurrentWindow } from '@tauri-apps/api/window';
+import { coverAt } from '../utils/imageSize';
+import { useProgressSweep } from '../hooks/useGlidingProgress';
+
+// The only parts of the capsule that move 4x/s. Fill and thumb are transforms
+// on their own layers; nothing else in the capsule re-renders on a tick.
+const ProgressFill: React.FC<{ dragging: boolean }> = ({ dragging }) => {
+  const fill = useRef<HTMLDivElement>(null);
+  const thumb = useRef<HTMLDivElement>(null);
+  useProgressSweep([
+    { ref: fill, transform: p => `scaleX(${p})` },
+    { ref: thumb, transform: p => `translate(calc(${p * 100}cqw - 5px), -50%)${dragging ? ' scale(1.25)' : ''}` },
+  ], dragging);
+  return (
+    <>
+      <div
+        ref={fill}
+        className={`absolute inset-y-0 left-0 w-full origin-left bg-white/80 rounded-full group-hover/progress:bg-white will-change-transform ${dragging ? 'bg-white' : ''}`}
+      />
+      <div
+        ref={thumb}
+        className={`absolute top-1/2 left-0 w-2.5 h-2.5 bg-white rounded-full transition-opacity shadow-lg will-change-transform ${dragging ? 'opacity-100' : 'opacity-0 group-hover/progress:opacity-100'}`}
+      />
+    </>
+  );
+};
+
+const TimeLabel: React.FC = () => {
+  const { currentTime, duration } = useAudioProgress();
+  if (duration <= 0) return null;
+  return (
+    <span className="text-white/30 font-mono text-[10px] tabular-nums flex-shrink-0">
+      {formatTime(currentTime)} / {formatTime(duration)}
+    </span>
+  );
+};
 
 interface PlayerCapsuleProps {
   onToast: (msg: string) => void;
@@ -17,10 +53,12 @@ interface PlayerCapsuleProps {
   className?: string;
 }
 
-export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand, onNavigateToArtist, onNavigateToAlbum, sidebarWidth = 0, className = '' }) => {
+export const PlayerCapsule: React.FC<PlayerCapsuleProps> = React.memo(({ onToast, onExpand, onNavigateToArtist, onNavigateToAlbum, sidebarWidth = 0, className = '' }) => {
   const { state, togglePlay, next, previous, seekPercent, setVolume: setAudioVolume, toggleMute } = useAudio();
-  const { currentTrack, isPlaying, currentTime, duration, volume, isMuted } = state;
-  const { toggleStar, queueTracks, starredTracks } = useServer();
+  const { currentTrack, isPlaying, volume, isMuted } = state;
+  const progressStore = useAudioProgressRef();
+  const { queueTracks } = useServer();
+  const { toggleStar, starredTracks } = useLibrary();
 
   // Check if current track is starred (source of truth is starredTracks list)
   const isCurrentTrackLiked = currentTrack ? starredTracks.some(t => t.id === currentTrack.id) : false;
@@ -34,15 +72,12 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
   const progressRef = useRef<HTMLDivElement>(null);
   const channelRef = useRef<BroadcastChannel | null>(null);
 
-  // Calculate progress percentage
-  const progress = duration > 0 ? (currentTime / duration) * 100 : 0;
-
   // Use refs for values accessed in the BroadcastChannel handler to avoid
   // recreating the channel on every state change
-  const stateRef = useRef({ currentTrack, isPlaying, currentTime, duration, queueTracks });
+  const stateRef = useRef({ currentTrack, isPlaying, queueTracks });
   useEffect(() => {
-    stateRef.current = { currentTrack, isPlaying, currentTime, duration, queueTracks };
-  }, [currentTrack, isPlaying, currentTime, duration, queueTracks]);
+    stateRef.current = { currentTrack, isPlaying, queueTracks };
+  }, [currentTrack, isPlaying, queueTracks]);
 
   const togglePlayRef = useRef(togglePlay);
   const nextRef = useRef(next);
@@ -81,12 +116,13 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
       } else if (event.data.type === 'request-state') {
         // Send current state to mini player
         const s = stateRef.current;
+        const p = progressStore.current;
         channelRef.current?.postMessage({
           type: 'audio-state',
           currentTrack: s.currentTrack,
           isPlaying: s.isPlaying,
-          currentTime: s.currentTime,
-          duration: s.duration,
+          currentTime: p.currentTime,
+          duration: p.duration,
           queueTracks: s.queueTracks.slice(0, 3),
         });
       } else if (event.data.type === 'mini-player-closed') {
@@ -104,32 +140,26 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
     };
   }, []);
 
-  // Broadcast state changes to mini player (throttled for time updates)
-  const lastBroadcastRef = useRef(0);
-  const prevTrackIdRef = useRef(currentTrack?.id);
-  const prevIsPlayingRef = useRef(isPlaying);
+  // Broadcast state to the mini player: immediately on track/play changes, and
+  // on a 1 Hz timer for the position while it is open (no React re-render here).
   useEffect(() => {
     if (!miniPlayerOpen || !channelRef.current) return;
-
-    const trackChanged = prevTrackIdRef.current !== currentTrack?.id;
-    const playStateChanged = prevIsPlayingRef.current !== isPlaying;
-    prevTrackIdRef.current = currentTrack?.id;
-    prevIsPlayingRef.current = isPlaying;
-
-    // Send immediately for track/play state changes, throttle time updates to ~1Hz
-    const now = Date.now();
-    if (!trackChanged && !playStateChanged && now - lastBroadcastRef.current < 1000) return;
-    lastBroadcastRef.current = now;
-
-    channelRef.current.postMessage({
-      type: 'audio-state',
-      currentTrack,
-      isPlaying,
-      currentTime,
-      duration,
-      queueTracks: queueTracks.slice(0, 3),
-    });
-  }, [currentTrack, isPlaying, currentTime, duration, miniPlayerOpen, queueTracks]);
+    const send = () => {
+      const s = stateRef.current;
+      const p = progressStore.current;
+      channelRef.current?.postMessage({
+        type: 'audio-state',
+        currentTrack: s.currentTrack,
+        isPlaying: s.isPlaying,
+        currentTime: p.currentTime,
+        duration: p.duration,
+        queueTracks: s.queueTracks.slice(0, 3),
+      });
+    };
+    send();
+    const id = window.setInterval(send, 1000);
+    return () => window.clearInterval(id);
+  }, [currentTrack, isPlaying, miniPlayerOpen, queueTracks, progressStore]);
 
   // Open mini player window
   const openMiniPlayer = useCallback(async () => {
@@ -314,15 +344,16 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
             </button>
          </div>
 
-         {/* Main Capsule */}
+         {/* Main Capsule: near-opaque surface, no backdrop blur (a blur under a
+             4 Hz-updating element re-filters every tick and every scroll frame) */}
          <div
-            className="bg-[#050505]/80 backdrop-blur-2xl border border-white/10 rounded-full p-2 pr-6 shadow-[0_30px_60px_rgba(0,0,0,0.8)] flex items-center gap-4 relative overflow-hidden group hover:bg-[#050505]/90 transition-all duration-500"
+            className="bg-[#0a0a0a]/95 border border-white/10 rounded-full p-2 pr-6 shadow-[0_20px_40px_rgba(0,0,0,0.6)] flex items-center gap-4 relative overflow-hidden group hover:bg-[#0d0d0d] transition-colors duration-500"
          >
 
             {/* Left: Art & Controls */}
             <div className="flex items-center gap-4 pl-1" onClick={(e) => e.stopPropagation()}>
                 <div className="w-12 h-12 bg-neutral-900 rounded-md overflow-hidden flex-shrink-0 border border-white/5 ml-3 group-hover:border-white/10 transition-colors">
-                    <img src={albumArt} className="w-full h-full object-cover" alt="Album Art" />
+                    <img src={coverAt(albumArt, 48)} width={48} height={48} decoding="async" className="w-full h-full object-cover" alt="Album Art" />
                 </div>
 
                 {/* Minimal Controls */}
@@ -357,7 +388,7 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
                     )}
                     <span className="text-white/40 text-xs truncate flex-shrink-0">
                       {currentTrack && onNavigateToArtist ? (
-                        <ArtistLink artistName={currentTrack.artist} artistId={currentTrack.artistId} onNavigate={onNavigateToArtist} />
+                        <TrackArtists track={currentTrack} onNavigate={onNavigateToArtist} />
                       ) : trackArtist}
                     </span>
                 </div>
@@ -367,22 +398,12 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
                     <div
                         ref={progressRef}
                         className={`flex-1 h-1 bg-white/10 rounded-full cursor-pointer group/progress relative overflow-hidden ${isDraggingProgress ? 'h-1.5' : ''}`}
+                        style={{ containerType: 'inline-size' }}
                         onMouseDown={handleProgressMouseDown}
                     >
-                        <div
-                            className={`absolute inset-y-0 left-0 bg-white/80 rounded-full group-hover/progress:bg-white ${isDraggingProgress ? 'bg-white' : ''}`}
-                            style={{ width: `${progress}%` }}
-                        />
-                        <div
-                            className={`absolute top-1/2 -translate-y-1/2 w-2.5 h-2.5 bg-white rounded-full transition-opacity shadow-lg ${isDraggingProgress ? 'opacity-100 scale-125' : 'opacity-0 group-hover/progress:opacity-100'}`}
-                            style={{ left: `calc(${progress}% - 5px)` }}
-                        />
+                        <ProgressFill dragging={isDraggingProgress} />
                     </div>
-                    {duration > 0 && (
-                        <span className="text-white/30 font-mono text-[10px] tabular-nums flex-shrink-0">
-                            {formatTime(currentTime)} / {formatTime(duration)}
-                        </span>
-                    )}
+                    <TimeLabel />
                 </div>
             </div>
 
@@ -436,4 +457,4 @@ export const PlayerCapsule: React.FC<PlayerCapsuleProps> = ({ onToast, onExpand,
          </div>
       </div>
   );
-};
+});

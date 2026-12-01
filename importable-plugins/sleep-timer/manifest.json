@@ -1,0 +1,8 @@
+{
+  "id": "sleep-timer",
+  "name": "Sleep Timer",
+  "version": "0.1.0",
+  "author": "Max Isaacs",
+  "description": "Fade out and pause after a set time or at the end of the track.",
+  "permissions": ["audio", "ui", "storage"]
+}

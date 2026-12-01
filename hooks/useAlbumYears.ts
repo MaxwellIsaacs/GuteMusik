@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { Album } from '../types';
-import { fetchAlbumYear } from '../utils/albumYear';
+import { fetchAlbumYear, getCachedAlbumYear } from '../utils/albumYear';
 
 const MAX_CONCURRENT = 4;
 
@@ -30,55 +30,37 @@ async function batchProcess<T, R>(
 }
 
 /**
- * Hook to enrich albums with missing release years
- * Fetches years from iTunes API for albums without year metadata
- * Limits concurrent requests to avoid saturating the network.
+ * Enrich albums with missing release years (iTunes Search API).
+ *
+ * The enriched list is derived synchronously from `albums` plus the module
+ * cache, so a library refresh never shows an album without its year and then
+ * with it again (that bucket jump remounted the card and flashed its cover).
+ * Unchanged albums keep their object identity. Lookups run with limited
+ * concurrency and bump `version` once when they land.
  */
 export function useEnrichedAlbums(albums: Album[]): Album[] {
-  const [enriched, setEnriched] = useState<Album[]>(albums);
-  const abortRef = useRef<AbortController | null>(null);
+  const [version, setVersion] = useState(0);
+
+  const enriched = useMemo(() => {
+    let changed = false;
+    const out = albums.map(a => {
+      if (a.year) return a;
+      const year = getCachedAlbumYear(a.artist, a.title);
+      if (!year) return a;
+      changed = true;
+      return { ...a, year };
+    });
+    return changed ? out : albums;
+  }, [albums, version]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
-    // Abort any in-flight enrichment from previous render
-    abortRef.current?.abort();
-
-    const missingYears = albums.filter(a => !a.year);
-
-    // If no albums missing years, just return original
-    if (missingYears.length === 0) {
-      setEnriched(albums);
-      return;
-    }
-
-    // Start with current albums while fetching
-    setEnriched(albums);
-
+    const missing = albums.filter(a => !a.year && getCachedAlbumYear(a.artist, a.title) === undefined);
+    if (missing.length === 0) return;
     const controller = new AbortController();
-    abortRef.current = controller;
-
-    // Fetch missing years with limited concurrency
-    batchProcess(
-      missingYears,
-      async (album) => {
-        const year = await fetchAlbumYear(album.artist, album.title);
-        return { id: album.id, year };
-      },
-      MAX_CONCURRENT,
-      controller.signal
-    ).then(results => {
-      if (controller.signal.aborted) return;
-      const yearMap = new Map(
-        results.filter(r => r.year).map(r => [r.id, r.year!])
-      );
-
-      // Only update if we found any years
-      if (yearMap.size > 0) {
-        setEnriched(prev => prev.map(a =>
-          yearMap.has(a.id) ? { ...a, year: yearMap.get(a.id) } : a
-        ));
-      }
-    });
-
+    batchProcess(missing, a => fetchAlbumYear(a.artist, a.title), MAX_CONCURRENT, controller.signal)
+      .then(results => {
+        if (!controller.signal.aborted && results.some(Boolean)) setVersion(v => v + 1);
+      });
     return () => { controller.abort(); };
   }, [albums]);
 

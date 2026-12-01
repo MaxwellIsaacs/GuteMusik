@@ -1,0 +1,30 @@
+{
+  "href": "https://api.spotify.com/v1/me/tracks?offset=50&limit=50",
+  "limit": 50,
+  "offset": 50,
+  "total": 3,
+  "previous": "https://api.spotify.com/v1/me/tracks?offset=0&limit=50",
+  "next": null,
+  "items": [
+    {
+      "added_at": "2026-02-01T12:00:00Z",
+      "track": {
+        "id": "7GhIk7Il098yCjg4BQjzvb",
+        "type": "track",
+        "name": "Short One",
+        "duration_ms": 65000,
+        "is_local": false,
+        "artists": [{ "id": "1dfeR4HaWDbWqFHLkxsg1d", "name": "Queen" }],
+        "album": {
+          "id": "1GbtB4zTqAsyfZEsm1RZfx",
+          "name": "Single Image Album",
+          "release_date": "1975",
+          "total_tracks": 1,
+          "images": [{ "url": "https://i.scdn.co/image/only-one", "width": 640, "height": 640 }],
+          "artists": [{ "id": "1dfeR4HaWDbWqFHLkxsg1d", "name": "Queen" }]
+        }
+      }
+    },
+    { "added_at": "2026-01-01T12:00:00Z", "track": null }
+  ]
+}

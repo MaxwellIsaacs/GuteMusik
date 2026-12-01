@@ -1,0 +1,40 @@
+{
+  "href": "https://api.spotify.com/v1/me/albums?offset=0&limit=50",
+  "limit": 50,
+  "offset": 0,
+  "total": 2,
+  "next": null,
+  "previous": null,
+  "items": [
+    {
+      "added_at": "2026-04-01T00:00:00Z",
+      "album": {
+        "id": "6N9PS4QXF1D0OWPk0Sxtb4",
+        "uri": "spotify:album:6N9PS4QXF1D0OWPk0Sxtb4",
+        "name": "Whenever You Need Somebody",
+        "album_type": "album",
+        "release_date": "1987-11-12",
+        "release_date_precision": "day",
+        "total_tracks": 10,
+        "images": [
+          { "url": "https://i.scdn.co/image/large-wyns", "width": 640, "height": 640 },
+          { "url": "https://i.scdn.co/image/medium-wyns", "width": 300, "height": 300 }
+        ],
+        "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }],
+        "tracks": { "href": "https://api.spotify.com/v1/albums/6N9PS4QXF1D0OWPk0Sxtb4/tracks", "total": 10, "items": [], "next": null }
+      }
+    },
+    null,
+    {
+      "added_at": "2026-04-02T00:00:00Z",
+      "album": {
+        "id": "0noImageAlbum0000000000",
+        "name": "No Cover Here",
+        "release_date": "2024-05",
+        "total_tracks": 4,
+        "images": [],
+        "artists": [{ "id": "3noImageArtist00000000", "name": "Faceless" }]
+      }
+    }
+  ]
+}

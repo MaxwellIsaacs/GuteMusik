@@ -1,5 +1,27 @@
-@import url('https://fonts.googleapis.com/css2?family=Playfair+Display:wght@300;400;500;600&display=swap');
 @import "tailwindcss";
+
+/* Playfair Display, self-hosted (variable weight 300-600). The Google Fonts
+   @import was render-blocking in dev and blocked by the production CSP. */
+@font-face {
+  font-family: 'Playfair Display';
+  font-style: normal;
+  font-weight: 300 600;
+  font-display: swap;
+  src: url('/fonts/playfair-display-latin.woff2') format('woff2');
+  unicode-range: U+0000-00FF, U+0131, U+0152-0153, U+02BB-02BC, U+02C6, U+02DA, U+02DC, U+0304, U+0308, U+0329, U+2000-206F, U+20AC, U+2122, U+2191, U+2193, U+2212, U+2215, U+FEFF, U+FFFD;
+}
+@font-face {
+  font-family: 'Playfair Display';
+  font-style: normal;
+  font-weight: 300 600;
+  font-display: swap;
+  src: url('/fonts/playfair-display-latin-ext.woff2') format('woff2');
+  unicode-range: U+0100-02BA, U+02BD-02C5, U+02C7-02CC, U+02CE-02D7, U+02DD-02FF, U+0304, U+0308, U+0329, U+1D00-1DBF, U+1E00-1E9F, U+1EF2-1EFF, U+2020, U+20A0-20AB, U+20AD-20C4, U+2113, U+2C60-2C7F, U+A720-A7FF;
+}
+
+@theme {
+  --font-serif: 'Playfair Display', Georgia, serif;
+}
 
 /* Custom Scrollbar for Webkit */
 .custom-scrollbar::-webkit-scrollbar {
@@ -33,7 +55,15 @@ body {
 }
 
 .bg-noise {
-  background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 200 200' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noiseFilter'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.65' numOctaves='3' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noiseFilter)' opacity='1'/%3E%3C/svg%3E");
+  /* Pre-rendered 256px grain tile (was an SVG feTurbulence filter WebKit rasterised per tile). */
+  background-image: url('/noise.png');
+  background-size: 256px 256px;
+}
+
+/* Sticky view headers: a solid-to-transparent scrim of the panel colour instead of
+   mix-blend-mode: difference (a blend group over everything scrolling beneath). */
+.sticky-scrim {
+  background: linear-gradient(to bottom, #060606 0%, #060606 70%, rgba(6, 6, 6, 0) 100%);
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -70,85 +100,6 @@ body {
 }
 
 /* ═══════════════════════════════════════════════════════════════
-   ARTIST INDEX — Typographic list with background wash
-═══════════════════════════════════════════════════════════════ */
-
-/* Background image wash — fades in/out on hover */
-.artist-bg-wash {
-  animation: fade-in 0.6s ease-out forwards;
-}
-
-.artist-bg-wash img {
-  filter: grayscale(20%) contrast(1.02) brightness(0.9);
-  object-fit: cover;
-  min-width: 100%;
-  min-height: 100%;
-}
-
-/* Artist row — subtle left-edge reveal on hover */
-.artist-row {
-  position: relative;
-}
-
-.artist-row::before {
-  content: '';
-  position: absolute;
-  left: 0;
-  top: 50%;
-  transform: translateY(-50%);
-  width: 0;
-  height: 1px;
-  background: rgba(255, 255, 255, 0.3);
-  transition: width 0.3s ease;
-}
-
-.artist-row:hover::before {
-  width: 20px;
-}
-
-/* Shift text right on hover to make room for the line */
-.artist-row:hover > div {
-  padding-left: 28px;
-  transition: padding-left 0.3s ease;
-}
-
-.artist-row > div {
-  transition: padding-left 0.3s ease;
-}
-
-/* ═══════════════════════════════════════════════════════════════
-   ARTIST INDEX — Hover preview popup
-═══════════════════════════════════════════════════════════════ */
-
-@keyframes preview-enter {
-  from {
-    opacity: 0;
-    transform: translateY(-50%) scale(0.97);
-    filter: blur(4px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(-50%) scale(1);
-    filter: blur(0px);
-  }
-}
-
-.artist-preview-popup {
-  animation: preview-enter 0.25s cubic-bezier(0.16, 1, 0.3, 1) forwards;
-}
-
-/* Frosted glass card — deep blur, no visible border */
-.artist-preview-card {
-  background: rgba(10, 10, 10, 0.65);
-  -webkit-backdrop-filter: saturate(160%) blur(80px);
-  backdrop-filter: saturate(160%) blur(80px);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  box-shadow:
-    0 32px 100px rgba(0, 0, 0, 0.6),
-    0 8px 32px rgba(0, 0, 0, 0.3);
-}
-
-/* ═══════════════════════════════════════════════════════════════
    ARTIST DETAIL — Editorial layout
 ═══════════════════════════════════════════════════════════════ */
 
@@ -156,24 +107,14 @@ body {
   animation: fade-in 0.8s ease-out forwards;
 }
 
-/* Smooth image load transition */
-.artist-detail-view img {
-  transition: opacity 0.7s ease-out, transform 0.8s ease-out;
+/* Smooth image load transition (not on .cover-zoom: this rule outranked its own size transition) */
+.artist-detail-view img:not(.cover-zoom) {
+  transition: opacity 0.7s ease-out;
 }
 
 /* Button press */
 .artist-detail-view button:active {
   transform: scale(0.97);
-}
-
-/* Album filmstrip card hover */
-.album-card-item:hover {
-  transform: translateY(-2px);
-  transition: transform 0.3s cubic-bezier(0.2, 0.8, 0.2, 1);
-}
-
-.album-card-item {
-  transition: transform 0.3s ease;
 }
 
 /* ═══════════════════════════════════════════════════════════════
@@ -216,4 +157,69 @@ body {
   .artist-detail-view h1 {
     font-size: clamp(2.5rem, 12vw, 5rem) !important;
   }
+}
+
+/* ═══════════════════════════════════════════════════════════════
+   TERMINAL — Claude plugin
+═══════════════════════════════════════════════════════════════ */
+
+.terminal-container {
+  background: #08080a;
+  border: 1px solid rgba(255, 255, 255, 0.04);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.02),
+    0 4px 24px rgba(0, 0, 0, 0.4);
+}
+
+.terminal-container .xterm-viewport {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.08) transparent;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar {
+  width: 4px;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.08);
+  border-radius: 4px;
+}
+
+.terminal-container .xterm-viewport::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* Hover-zoom covers. Not a transform: WebKitGTK runs a transform transition on
+   a compositing layer and, inside an overflow:hidden card, showed the cover
+   un-zoomed for the length of the transition and then snapped to the zoom
+   (and before that, grew past the card). Growing the box instead is painted
+   normally and clipped by the card like any content; the card is
+   `contain: strict` or fixed-size, so the relayout stays inside it. */
+.cover-zoom {
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  max-width: none; /* preflight caps img at 100%, which pinned the width and slid the zoom left */
+  max-height: none;
+  transition: top 500ms ease, left 500ms ease, width 500ms ease, height 500ms ease;
+}
+.group:hover .cover-zoom { top: -2.5%; left: -2.5%; width: 105%; height: 105%; }
+.group:hover .cover-zoom-sm { top: -1.5%; left: -1.5%; width: 103%; height: 103%; }
+
+/* Each cover card gets a static layer of its own: scrolling the grid is then
+   moving cached layers (measured: removing this made scroll cost ~2x). */
+.overflow-hidden:has(> .cover-zoom),
+.overflow-hidden:has(> * > .cover-zoom) {
+  transform: translateZ(0);
+}
+
+/* Window hidden (unfocused; see hooks/windowHidden.ts): freeze every CSS
+   animation. WebKitGTK composites a running animation at 60 fps even when the
+   window is on another workspace, and the UI process repaints each frame: one
+   16 px spinner cost ~15% (app) + ~9% (WebKitWebProcess) of a core, hidden. */
+html[data-hidden] *,
+html[data-hidden] *::before,
+html[data-hidden] *::after {
+  animation-play-state: paused !important;
 }

@@ -72,6 +72,7 @@ export const DownloadQueue: React.FC<DownloadQueueProps> = ({ onToast, onAllComp
 
   // Listen to progress events
   useEffect(() => {
+    if (typeof listen !== 'function') return;
     const unlisteners: (() => void)[] = [];
 
     listen<DownloadProgress>('download-progress', (p) => {

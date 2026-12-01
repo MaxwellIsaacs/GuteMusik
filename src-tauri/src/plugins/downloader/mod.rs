@@ -7,7 +7,8 @@ pub mod youtube;
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
+use parking_lot::Mutex;
 
 use id3::TagLike;
 use tauri::{AppHandle, Emitter};
@@ -87,8 +88,8 @@ pub async fn downloader_get_full_discography(
 }
 
 #[tauri::command]
-pub fn downloader_get_tracklist(artist: String, album: String) -> Result<Vec<String>, String> {
-    musicbrainz::fetch_tracklist(&artist, &album)
+pub async fn downloader_get_tracklist(artist: String, album: String) -> Result<Vec<String>, String> {
+    musicbrainz::fetch_tracklist_async(&artist, &album).await
 }
 
 #[tauri::command]
@@ -103,13 +104,13 @@ pub fn downloader_start(
     albums: Vec<AlbumRequest>,
 ) -> Result<(), String> {
     {
-        let mut s = state.0.state.lock().map_err(|e| e.to_string())?;
+        let mut s = state.0.state.lock();
         s.is_active = true;
         for a in &albums {
             s.albums.push(AlbumDownloadState {
                 artist: a.artist.clone(),
                 album: a.album.clone(),
-                status: "pending".into(),
+                status: DownloadStatus::Pending,
                 completed_tracks: 0,
                 total_tracks: 0,
                 error: None,
@@ -118,7 +119,7 @@ pub fn downloader_start(
         }
     }
     {
-        let mut queue = state.0.pending_queue.lock().map_err(|e| e.to_string())?;
+        let mut queue = state.0.pending_queue.lock();
         for a in albums {
             queue.push(QueueItem::Album(a));
         }
@@ -136,13 +137,13 @@ pub fn downloader_download_songs(
     video_ids: Vec<String>,
 ) -> Result<(), String> {
     {
-        let mut s = state.0.state.lock().map_err(|e| e.to_string())?;
+        let mut s = state.0.state.lock();
         s.is_active = true;
         for song in &songs {
             s.albums.push(AlbumDownloadState {
                 artist: song.artist.clone(),
                 album: format!("{} (Single)", song.title),
-                status: "pending".into(),
+                status: DownloadStatus::Pending,
                 completed_tracks: 0,
                 total_tracks: 1,
                 error: None,
@@ -151,7 +152,7 @@ pub fn downloader_download_songs(
         }
     }
     {
-        let mut queue = state.0.pending_queue.lock().map_err(|e| e.to_string())?;
+        let mut queue = state.0.pending_queue.lock();
         for (song, vid_id) in songs.into_iter().zip(video_ids.into_iter()) {
             queue.push(QueueItem::Song { song, video_id: vid_id });
         }
@@ -165,21 +166,21 @@ pub fn downloader_download_songs(
 pub fn downloader_get_status(
     state: tauri::State<'_, DownloaderState>,
 ) -> Result<DownloadState, String> {
-    let s = state.0.state.lock().map_err(|e| e.to_string())?;
+    let s = state.0.state.lock();
     Ok(s.clone())
 }
 
 #[tauri::command]
 pub fn downloader_cancel(state: tauri::State<'_, DownloaderState>) -> Result<(), String> {
-    let mut cancel = state.0.cancel.lock().map_err(|e| e.to_string())?;
+    let mut cancel = state.0.cancel.lock();
     *cancel = true;
     Ok(())
 }
 
 #[tauri::command]
 pub fn downloader_clear_finished(state: tauri::State<'_, DownloaderState>) -> Result<(), String> {
-    let mut s = state.0.state.lock().map_err(|e| e.to_string())?;
-    s.albums.retain(|a| a.status != "complete" && a.status != "error" && a.status != "cancelled");
+    let mut s = state.0.state.lock();
+    s.albums.retain(|a| a.status != DownloadStatus::Complete && a.status != DownloadStatus::Error && a.status != DownloadStatus::Cancelled);
     if s.albums.is_empty() {
         s.is_active = false;
     }
@@ -187,19 +188,22 @@ pub fn downloader_clear_finished(state: tauri::State<'_, DownloaderState>) -> Re
 }
 
 #[tauri::command]
-pub fn downloader_trigger_scan(
+pub async fn downloader_trigger_scan(
     server_url: String,
     username: String,
     password: String,
 ) -> Result<(), String> {
-    let client = reqwest::blocking::Client::new();
+    let hex_pass: String = password.as_bytes().iter().map(|b| format!("{:02x}", b)).collect();
     let url = format!(
-        "{}/rest/startScan?u={}&p={}&v=1.16.1&c=GuteMusik&f=json",
-        server_url, username, password
+        "{}/rest/startScan?u={}&p=enc:{}&v=1.16.1&c=GuteMusik&f=json",
+        server_url,
+        urlencoding::encode(&username),
+        hex_pass,
     );
-    client
+    reqwest::Client::new()
         .get(&url)
         .send()
+        .await
         .map_err(|e| format!("Scan trigger failed: {e}"))?;
     Ok(())
 }
@@ -208,7 +212,7 @@ pub fn downloader_trigger_scan(
 pub fn downloader_get_music_dir(
     state: tauri::State<'_, DownloaderState>,
 ) -> Result<String, String> {
-    let dir = state.0.music_dir.lock().map_err(|e| e.to_string())?;
+    let dir = state.0.music_dir.lock();
     Ok(dir.to_string_lossy().to_string())
 }
 
@@ -227,7 +231,7 @@ pub fn downloader_set_music_dir(
 
     config::save_music_dir(&new_dir)?;
 
-    let mut dir = state.0.music_dir.lock().map_err(|e| e.to_string())?;
+    let mut dir = state.0.music_dir.lock();
     *dir = new_dir;
     Ok(())
 }
@@ -242,8 +246,8 @@ pub fn downloader_retry_album(
 ) -> Result<(), String> {
     // Remove the failed entry
     {
-        let mut s = state.0.state.lock().map_err(|e| e.to_string())?;
-        s.albums.retain(|a| !(a.artist == artist && a.album == album && (a.status == "error" || a.status == "cancelled")));
+        let mut s = state.0.state.lock();
+        s.albums.retain(|a| !(a.artist == artist && a.album == album && (a.status == DownloadStatus::Error || a.status == DownloadStatus::Cancelled)));
     }
 
     // Re-queue as a new album
@@ -264,14 +268,14 @@ pub fn downloader_retry_album(
 // ────────────────────────────────────────────────────────────────────────────
 
 fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
-    let mut running = inner.worker_running.lock().unwrap();
+    let mut running = inner.worker_running.lock();
     if *running {
         return;
     }
     *running = true;
     drop(running);
 
-    *inner.cancel.lock().unwrap() = false;
+    *inner.cancel.lock() = false;
 
     let state_arc = inner.clone();
     let app = app.clone();
@@ -280,23 +284,23 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
     std::thread::spawn(move || {
         loop {
             let item = {
-                let mut queue = state_arc.pending_queue.lock().unwrap();
+                let mut queue = state_arc.pending_queue.lock();
                 if queue.is_empty() {
                     break;
                 }
                 queue.remove(0)
             };
 
-            if *state_arc.cancel.lock().unwrap() {
+            if *state_arc.cancel.lock() {
                 {
-                    let mut queue = state_arc.pending_queue.lock().unwrap();
+                    let mut queue = state_arc.pending_queue.lock();
                     queue.clear();
                 }
                 {
-                    let mut s = state_arc.state.lock().unwrap();
+                    let mut s = state_arc.state.lock();
                     for album_state in s.albums.iter_mut() {
-                        if album_state.status == "pending" || album_state.status == "downloading" {
-                            album_state.status = "cancelled".into();
+                        if album_state.status == DownloadStatus::Pending || album_state.status == DownloadStatus::Downloading {
+                            album_state.status = DownloadStatus::Cancelled;
                         }
                     }
                     s.is_active = false;
@@ -306,17 +310,17 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
             }
 
             let album_idx = {
-                let s = state_arc.state.lock().unwrap();
+                let s = state_arc.state.lock();
                 match &item {
                     QueueItem::Album(req) => {
                         s.albums.iter().position(|a| {
-                            a.artist == req.artist && a.album == req.album && a.status == "pending"
+                            a.artist == req.artist && a.album == req.album && a.status == DownloadStatus::Pending
                         })
                     }
                     QueueItem::Song { song, .. } => {
                         let label = format!("{} (Single)", song.title);
                         s.albums.iter().position(|a| {
-                            a.artist == song.artist && a.album == label && a.status == "pending"
+                            a.artist == song.artist && a.album == label && a.status == DownloadStatus::Pending
                         })
                     }
                 }
@@ -328,29 +332,29 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
             };
 
             let total_albums = {
-                let s = state_arc.state.lock().unwrap();
+                let s = state_arc.state.lock();
                 s.albums.len()
             };
 
             {
-                let mut s = state_arc.state.lock().unwrap();
-                s.albums[album_idx].status = "downloading".into();
+                let mut s = state_arc.state.lock();
+                s.albums[album_idx].status = DownloadStatus::Downloading;
             }
 
             let music_dir = {
-                state_arc.music_dir.lock().unwrap().clone()
+                state_arc.music_dir.lock().clone()
             };
 
             match &item {
                 QueueItem::Album(req) => {
                     match download_album(&app, &state_arc, album_idx, total_albums, req, &ytdlp, &music_dir) {
                         Ok(_) => {
-                            let mut s = state_arc.state.lock().unwrap();
-                            s.albums[album_idx].status = "complete".into();
+                            let mut s = state_arc.state.lock();
+                            s.albums[album_idx].status = DownloadStatus::Complete;
                         }
                         Err(e) => {
-                            let mut s = state_arc.state.lock().unwrap();
-                            s.albums[album_idx].status = "error".into();
+                            let mut s = state_arc.state.lock();
+                            s.albums[album_idx].status = DownloadStatus::Error;
                             s.albums[album_idx].error = Some(e.clone());
                             let _ = app.emit(
                                 "download-error",
@@ -383,20 +387,20 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
                             track_index: 0,
                             total_tracks: 1,
                             track_name: song.title.clone(),
-                            status: "downloading".into(),
+                            status: TrackStatus::Downloading,
                             error: None,
                         },
                     );
 
                     match download_single_song(&app, song, video_id, &ytdlp, album_idx, total_albums, &music_dir) {
                         Ok(_) => {
-                            let mut s = state_arc.state.lock().unwrap();
-                            s.albums[album_idx].status = "complete".into();
+                            let mut s = state_arc.state.lock();
+                            s.albums[album_idx].status = DownloadStatus::Complete;
                             s.albums[album_idx].completed_tracks = 1;
                         }
                         Err(e) => {
-                            let mut s = state_arc.state.lock().unwrap();
-                            s.albums[album_idx].status = "error".into();
+                            let mut s = state_arc.state.lock();
+                            s.albums[album_idx].status = DownloadStatus::Error;
                             s.albums[album_idx].error = Some(e.clone());
                             let _ = app.emit(
                                 "download-error",
@@ -421,22 +425,23 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
             }
         }
 
-        {
-            let mut running = state_arc.worker_running.lock().unwrap();
-            *running = false;
-        }
-
         let any_pending = {
-            let s = state_arc.state.lock().unwrap();
-            s.albums.iter().any(|a| a.status == "pending" || a.status == "downloading")
+            let s = state_arc.state.lock();
+            s.albums.iter().any(|a| a.status == DownloadStatus::Pending || a.status == DownloadStatus::Downloading)
         };
 
         if !any_pending {
             {
-                let mut s = state_arc.state.lock().unwrap();
+                let mut s = state_arc.state.lock();
                 s.is_active = false;
             }
             let _ = app.emit("download-all-complete", ());
+        }
+
+        // Set worker_running to false LAST to avoid race with ensure_worker
+        {
+            let mut running = state_arc.worker_running.lock();
+            *running = false;
         }
     });
 }
@@ -464,7 +469,7 @@ fn emit_track_progress(
     track_idx: usize,
     total_tracks: usize,
     track_name: &str,
-    status: &str,
+    status: TrackStatus,
     error: Option<&str>,
 ) {
     let _ = app.emit(
@@ -477,14 +482,14 @@ fn emit_track_progress(
             track_index: track_idx,
             total_tracks,
             track_name: track_name.to_string(),
-            status: status.to_string(),
+            status,
             error: error.map(|e| e.to_string()),
         },
     );
 }
 
 fn update_album_completed(dl_state: &DownloaderStateInner, album_idx: usize, count: usize) {
-    let mut s = dl_state.state.lock().unwrap();
+    let mut s = dl_state.state.lock();
     if album_idx < s.albums.len() {
         s.albums[album_idx].completed_tracks = count;
     }
@@ -495,14 +500,14 @@ fn add_active_track(
     album_idx: usize,
     track_idx: usize,
     track_name: &str,
-    status: &str,
+    status: TrackStatus,
 ) {
-    let mut s = dl_state.state.lock().unwrap();
+    let mut s = dl_state.state.lock();
     if album_idx < s.albums.len() {
         s.albums[album_idx].active_tracks.push(ActiveTrack {
             track_index: track_idx,
             track_name: track_name.to_string(),
-            status: status.to_string(),
+            status,
         });
     }
 }
@@ -511,22 +516,22 @@ fn update_active_track_status(
     dl_state: &DownloaderStateInner,
     album_idx: usize,
     track_idx: usize,
-    status: &str,
+    status: TrackStatus,
 ) {
-    let mut s = dl_state.state.lock().unwrap();
+    let mut s = dl_state.state.lock();
     if album_idx < s.albums.len() {
         if let Some(at) = s.albums[album_idx]
             .active_tracks
             .iter_mut()
             .find(|t| t.track_index == track_idx)
         {
-            at.status = status.to_string();
+            at.status = status;
         }
     }
 }
 
 fn remove_active_track(dl_state: &DownloaderStateInner, album_idx: usize, track_idx: usize) {
-    let mut s = dl_state.state.lock().unwrap();
+    let mut s = dl_state.state.lock();
     if album_idx < s.albums.len() {
         s.albums[album_idx]
             .active_tracks
@@ -562,60 +567,60 @@ fn process_single_track(
         let new_count = completed.fetch_add(1, Ordering::Relaxed) + 1;
         update_album_completed(dl_state, album_idx, new_count);
         emit_track_progress(
-            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "done", None,
+            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Done, None,
         );
         return;
     }
 
-    add_active_track(dl_state, album_idx, track_idx, track_name, "searching");
+    add_active_track(dl_state, album_idx, track_idx, track_name, TrackStatus::Searching);
     emit_track_progress(
-        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "searching", None,
+        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Searching, None,
     );
 
     let vid_id = youtube::search_youtube(ytdlp, &req.artist, track_name, req.prefer_clean);
     if vid_id.is_none() {
         remove_active_track(dl_state, album_idx, track_idx);
         emit_track_progress(
-            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "error",
+            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Error,
             Some("Not found on YouTube"),
         );
         return;
     }
     let vid_id = vid_id.unwrap();
 
-    if *dl_state.cancel.lock().unwrap() {
+    if *dl_state.cancel.lock() {
         cancelled.store(true, Ordering::Relaxed);
         remove_active_track(dl_state, album_idx, track_idx);
         return;
     }
 
-    update_active_track_status(dl_state, album_idx, track_idx, "downloading");
+    update_active_track_status(dl_state, album_idx, track_idx, TrackStatus::Downloading);
     emit_track_progress(
-        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "downloading",
+        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Downloading,
         None,
     );
 
-    let temp_path = album_dir.join(format!("{track_num}-{safe_track}.%(ext)s"));
+    let temp_path = album_dir.join(format!("{track_num}-{safe_track}.mp3"));
     let dl_ok = youtube::download_track(ytdlp, &vid_id, temp_path.to_str().unwrap_or(""));
 
     if !dl_ok {
         remove_active_track(dl_state, album_idx, track_idx);
         emit_track_progress(
-            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "error",
+            app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Error,
             Some("Download failed"),
         );
         return;
     }
 
-    if *dl_state.cancel.lock().unwrap() {
+    if *dl_state.cancel.lock() {
         cancelled.store(true, Ordering::Relaxed);
         remove_active_track(dl_state, album_idx, track_idx);
         return;
     }
 
-    update_active_track_status(dl_state, album_idx, track_idx, "tagging");
+    update_active_track_status(dl_state, album_idx, track_idx, TrackStatus::Tagging);
     emit_track_progress(
-        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "tagging", None,
+        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Tagging, None,
     );
 
     tag_track(
@@ -634,7 +639,7 @@ fn process_single_track(
     remove_active_track(dl_state, album_idx, track_idx);
     update_album_completed(dl_state, album_idx, new_count);
     emit_track_progress(
-        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, "done", None,
+        app, album_idx, total_albums, req, track_idx, total_tracks, track_name, TrackStatus::Done, None,
     );
 }
 
@@ -661,13 +666,13 @@ fn download_album(
         .map_err(|e| format!("Failed to create directory: {e}"))?;
 
     emit_track_progress(
-        app, album_idx, total_albums, req, 0, 0, "", "fetching_cover", None,
+        app, album_idx, total_albums, req, 0, 0, "", TrackStatus::FetchingCover, None,
     );
 
     let cover_data = musicbrainz::fetch_cover(&req.artist, &req.album);
 
     emit_track_progress(
-        app, album_idx, total_albums, req, 0, 0, "", "fetching_tracklist", None,
+        app, album_idx, total_albums, req, 0, 0, "", TrackStatus::FetchingTracklist, None,
     );
 
     let tracks = if let Some(ref t) = req.tracks {
@@ -683,7 +688,7 @@ fn download_album(
     let total_tracks = tracks.len();
 
     {
-        let mut s = dl_state.state.lock().unwrap();
+        let mut s = dl_state.state.lock();
         if album_idx < s.albums.len() {
             s.albums[album_idx].total_tracks = total_tracks;
         }
@@ -715,7 +720,7 @@ fn download_album(
             scope.spawn(move || {
                 while let Ok((track_idx, track_name)) = recv.recv() {
                     if cancelled_ref.load(Ordering::Relaxed)
-                        || *dl_state.cancel.lock().unwrap()
+                        || *dl_state.cancel.lock()
                     {
                         cancelled_ref.store(true, Ordering::Relaxed);
                         break;
@@ -775,14 +780,14 @@ fn download_single_song(
                 track_index: 0,
                 total_tracks: 1,
                 track_name: song.title.clone(),
-                status: "done".into(),
+                status: TrackStatus::Done,
                 error: None,
             },
         );
         return Ok(());
     }
 
-    let temp_path = album_dir.join(format!("{:02}-{}.%(ext)s", track_num, safe_title));
+    let temp_path = album_dir.join(format!("{:02}-{}.mp3", track_num, safe_title));
     let dl_ok = youtube::download_track(ytdlp, vid_id, temp_path.to_str().unwrap_or(""));
 
     if !dl_ok {
@@ -805,7 +810,7 @@ fn download_single_song(
             track_index: 0,
             total_tracks: 1,
             track_name: song.title.clone(),
-            status: "tagging".into(),
+            status: TrackStatus::Tagging,
             error: None,
         },
     );
@@ -832,7 +837,7 @@ fn download_single_song(
             track_index: 0,
             total_tracks: 1,
             track_name: song.title.clone(),
-            status: "done".into(),
+            status: TrackStatus::Done,
             error: None,
         },
     );
@@ -880,5 +885,7 @@ fn tag_track(
         });
     }
 
-    let _ = tag.write_to_path(filepath, id3::Version::Id3v24);
+    if let Err(e) = tag.write_to_path(filepath, id3::Version::Id3v24) {
+        log::warn!("Failed to write ID3 tags to {}: {e}", filepath.display());
+    }
 }

@@ -1,0 +1,40 @@
+{
+  "id": "rec-studio",
+  "title": "Glass Harbour",
+  "length": 244000,
+  "artist-credit": [
+    { "name": "The Paper Lanterns", "joinphrase": " feat. ", "artist": { "id": "art-lanterns", "name": "The Paper Lanterns" } },
+    { "name": "Mira Vale", "joinphrase": "", "artist": { "id": "art-mira", "name": "Mira Vale" } }
+  ],
+  "relations": [
+    {
+      "type": "performance", "target-type": "work", "direction": "forward", "attributes": [],
+      "work": {
+        "id": "work-glass", "title": "Glass Harbour",
+        "relations": [
+          { "type": "writer", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a1", "name": "Jonah Reyes" } },
+          { "type": "composer", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a2", "name": "Ellen Marsh" } },
+          { "type": "lyricist", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a1", "name": "Jonah Reyes" } },
+          { "type": "publishing", "target-type": "label", "direction": "backward", "attributes": [] }
+        ]
+      }
+    },
+    { "type": "producer", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a3", "name": "Nadia Holm" } },
+    { "type": "producer", "target-type": "artist", "direction": "backward", "attributes": ["co"], "artist": { "id": "a1", "name": "Jonah Reyes" } },
+    { "type": "engineer", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a4", "name": "Sam Ortiz" }, "target-credit": "Samuel Ortiz" },
+    { "type": "mix", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a5", "name": "Tove Lind" } },
+    { "type": "vocal", "target-type": "artist", "direction": "backward", "attributes": ["lead vocals"], "artist": { "id": "a1", "name": "Jonah Reyes" } },
+    { "type": "vocal", "target-type": "artist", "direction": "backward", "attributes": ["guest"], "artist": { "id": "art-mira", "name": "Mira Vale" } },
+    { "type": "instrument", "target-type": "artist", "direction": "backward", "attributes": ["electric guitar"], "artist": { "id": "a2", "name": "Ellen Marsh" } },
+    { "type": "instrument", "target-type": "artist", "direction": "backward", "attributes": ["electric guitar"], "artist": { "id": "a1", "name": "Jonah Reyes" } },
+    {
+      "type": "samples material", "target-type": "recording", "direction": "forward", "attributes": [],
+      "recording": { "id": "rec-sampled", "title": "Harbour Lights", "artist-credit": [{ "name": "The Cold Coast", "joinphrase": "", "artist": { "id": "a6", "name": "The Cold Coast" } }] }
+    },
+    {
+      "type": "samples material", "target-type": "recording", "direction": "backward", "attributes": [],
+      "recording": { "id": "rec-sampler", "title": "Later Track", "artist-credit": [{ "name": "DJ Later", "joinphrase": "", "artist": { "id": "a7", "name": "DJ Later" } }] }
+    },
+    { "type": "free streaming", "target-type": "url", "direction": "forward", "attributes": [], "url": { "resource": "https://example.com/stream" } }
+  ]
+}

@@ -1,0 +1,32 @@
+{
+  "href": "https://api.spotify.com/v1/me/playlists?offset=0&limit=50",
+  "limit": 50,
+  "offset": 0,
+  "total": 3,
+  "next": null,
+  "previous": null,
+  "items": [
+    {
+      "id": "37i9dQZF1DXcBWIGoYBM5M",
+      "uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+      "type": "playlist",
+      "name": "Mine",
+      "description": "My own mix",
+      "collaborative": false,
+      "public": false,
+      "owner": { "id": "listener", "display_name": "Max" },
+      "images": [{ "url": "https://mosaic.scdn.co/640/mine", "width": 640, "height": 640 }],
+      "items": { "href": "https://api.spotify.com/v1/playlists/37i9dQZF1DXcBWIGoYBM5M/items", "total": 12 }
+    },
+    {
+      "id": "1oldShapePlaylist00000",
+      "type": "playlist",
+      "name": "Old Shape",
+      "description": "",
+      "owner": { "id": "someone", "display_name": "Someone" },
+      "images": null,
+      "tracks": { "href": "https://api.spotify.com/v1/playlists/1oldShapePlaylist00000/tracks", "total": 7 }
+    },
+    null
+  ]
+}

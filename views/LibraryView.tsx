@@ -1,20 +1,28 @@
-import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useLayoutEffect, useCallback } from 'react';
 import { HardDrives, CircleNotch, CloudSlash } from '@phosphor-icons/react';
 import { ChromeIcon } from '../components/ChromeIcon';
-import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
+import { sourcesLabel } from '../services/library/library';
+import { SourceDot } from '../components/SourceDot';
 import { Album, Track } from '../types';
 import { useEnrichedAlbums } from '../hooks/useAlbumYears';
-import { ArtistLink } from '../components/ArtistLink';
+import { useVirtualRows } from '../hooks/useVirtualRows';
+import { ArtistLink, TrackArtists } from '../components/ArtistLink';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
+import { coverAt } from '../utils/imageSize';
+import { COLLECTION_GAP, COLLECTION_GROUP_MB, COLLECTION_HEADING_H, COLLECTION_TILE } from '../utils/collectionGrid';
+import { FilterBar, OptionPill } from '../components/FilterBar';
+import { DockColumn, TemporalDock } from '../components/TemporalDock';
 
 // ─── Grid layout constants ───
-const ITEM_H = 180;
-const GRID_GAP = 6;
+const ITEM_H = COLLECTION_TILE;
+const GRID_GAP = COLLECTION_GAP;
 const ROW_H = ITEM_H + GRID_GAP;
-const YEAR_HEADING_H = 64; // text-4xl + mb-4
-const YEAR_GROUP_MB = 32;  // mb-8
+const YEAR_HEADING_H = COLLECTION_HEADING_H; // text-4xl + mb-4
+const YEAR_GROUP_MB = COLLECTION_GROUP_MB;   // mb-8
 const VIRTUAL_BUFFER_ROWS = 6;
 const VIRTUAL_BUFFER_PX_FACTOR = 2.5; // viewport-heights of buffer for time view
+const TRACK_ROW_H = 72 + 4; // p-3 row with a 48px cover + space-y-1 gap
 
 // Get grid span classes based on album size (uniform sizing)
 function getGridSpan(_size: Album['size']): string {
@@ -51,6 +59,10 @@ function computeGridCols(width: number): number {
   return Math.max(1, Math.floor((width + GRID_GAP) / (ITEM_H + GRID_GAP)));
 }
 
+// Albums without a year (e.g. Spotify saved-track albums) share one bucket in the time view.
+const UNKNOWN_YEAR = 'Unknown';
+const yearKey = (a: Album): string => a.year || UNKNOWN_YEAR;
+
 // ─── Album card (extracted to avoid duplication) ───
 interface AlbumCardProps {
   item: Album;
@@ -58,22 +70,27 @@ interface AlbumCardProps {
   onNavigate: (id: string) => void;
   onNavigateToArtist: (id: string) => void;
   onContextMenu: (e: React.MouseEvent, item: any, type: string) => void;
-  cardRef?: (el: HTMLDivElement | null) => void;
 }
 
-const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNavigate, onNavigateToArtist, onContextMenu, cardRef }) => {
+// Hover is pure CSS with no z-index flip (that re-layerized the whole grid in
+// WebKit). The cover zoom is `.cover-zoom` (index.css): it grows the box
+// instead of a transform, which WebKitGTK showed un-zoomed until the
+// transition ended. No per-cover layer: that doubled scroll cost.
+const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNavigate, onNavigateToArtist, onContextMenu }) => {
   const isLarge = item.size === 'xl' || item.size === 'large';
   return (
     <div
-      ref={cardRef}
       onContextMenu={(e) => onContextMenu(e, item, "Album")}
       onClick={() => onNavigate(item.id)}
-      className={`relative group overflow-hidden cursor-pointer hover:z-10 ${getGridSpan(item.size)}`}
-      style={{ contain: 'layout paint' }}
+      className={`relative group overflow-hidden cursor-pointer ${getGridSpan(item.size)}`}
+      style={{ contain: 'strict' }}
     >
       <img
-        src={item.cover}
-        className="absolute inset-0 w-full h-full object-cover object-center transition-transform duration-500 group-hover:scale-105"
+        src={coverAt(item.cover, ITEM_H)}
+        width={ITEM_H}
+        height={ITEM_H}
+        decoding="async"
+        className="absolute cover-zoom object-cover object-center"
         alt={item.title}
         onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_COVER; }}
       />
@@ -84,7 +101,8 @@ const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNaviga
       <div className="absolute inset-0 flex flex-col justify-end p-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
         <div className="transform translate-y-2 group-hover:translate-y-0 transition-transform duration-200">
           <h3 className={`font-semibold text-white leading-tight line-clamp-2 ${isLarge ? 'text-lg' : 'text-sm'}`}>{item.title}</h3>
-          <p className="text-white/60 text-[10px] truncate mt-0.5">
+          <p className="text-white/60 text-[10px] truncate mt-0.5 flex items-center gap-1.5">
+            <SourceDot source={item.source} alternates={item.alternates} className="shrink-0" />
             <ArtistLink artistName={item.artist} artistId={item.artistId} onNavigate={onNavigateToArtist} />
           </p>
         </div>
@@ -98,45 +116,6 @@ const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNaviga
     </div>
   );
 });
-
-// ─── Year sidebar — pure CSS dock bulge via :has() ───
-interface TemporalDockProps {
-  years: string[];
-  activeYear: string | null;
-  filterYear: string | null;
-  onYearClick: (year: string) => void;
-  onYearDoubleClick: (year: string) => void;
-}
-
-const TemporalDock: React.FC<TemporalDockProps> = ({ years, activeYear, filterYear, onYearClick, onYearDoubleClick }) => {
-  const availH = typeof window !== 'undefined' ? window.innerHeight - 160 : 600;
-  // Scale font so all years fit: 12px ideal, shrinks to 7px for huge lists
-  const fontSize = Math.min(12, Math.max(7, availH / years.length - 1));
-
-  return (
-    <div className="year-dock flex flex-col items-end">
-      {years.map((year) => {
-        const isActive = activeYear === year;
-        const isFiltered = filterYear === year;
-
-        return (
-          <button
-            key={year}
-            onClick={() => onYearClick(year)}
-            onDoubleClick={() => onYearDoubleClick(year)}
-            className={`
-              font-mono leading-none text-right
-              ${isFiltered ? 'text-white font-bold' : isActive ? 'text-white/80' : 'text-white/20'}
-            `}
-            style={{ fontSize: `${fontSize}px`, paddingBlock: `${Math.max(0, (fontSize - 8) * 0.3)}px` }}
-          >
-            {year}
-          </button>
-        );
-      })}
-    </div>
-  );
-};
 
 interface LibraryViewProps {
   onPlayAlbum: (id: string) => void;
@@ -152,31 +131,24 @@ interface LibraryViewProps {
 type LibraryFilter = 'all' | 'favorites';
 type ViewMode = 'flat' | 'time';
 
-export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigateToAlbum, onNavigateToArtist, onContextMenu, onPlayTrack, returnToAlbumId, onReturnHandled, scrollContainer }) => {
-  const { state, albums, isLoadingAlbums, refreshAlbums, starredTracks, starredAlbums, isLoadingStarred, refreshStarred, toggleStar } = useServer();
+export const LibraryView: React.FC<LibraryViewProps> = React.memo(({ onPlayAlbum, onNavigateToAlbum, onNavigateToArtist, onContextMenu, onPlayTrack, returnToAlbumId, onReturnHandled, scrollContainer }) => {
+  const { hasAnySource, hasNavidrome, hasSpotify, albums, isLoadingAlbums, refreshAll, starredTracks, starredAlbums, isLoadingStarred, refreshStarred } = useLibrary();
 
   // Filter state
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>('all');
   const [viewMode, setViewMode] = useState<ViewMode>('time');
-  const [showFilterDropdown, setShowFilterDropdown] = useState(false);
-  const filterRef = useRef<HTMLDivElement>(null);
 
   // Temporal scroll state
   const [activeYear, setActiveYear] = useState<string | null>(null);
   const [filterYear, setFilterYear] = useState<string | null>(null);
   const yearRefs = useRef<Record<string, HTMLDivElement | null>>({});
-  const tracksRef = useRef<HTMLDivElement | null>(null);
-
-  // Close dropdown when clicking outside
-  useEffect(() => {
-    const handleClickOutside = (e: MouseEvent) => {
-      if (filterRef.current && !filterRef.current.contains(e.target as Node)) {
-        setShowFilterDropdown(false);
-      }
-    };
-    document.addEventListener('mousedown', handleClickOutside);
-    return () => document.removeEventListener('mousedown', handleClickOutside);
+  const setYearRef = useCallback((el: HTMLDivElement | null) => {
+    const y = el?.dataset.year;
+    if (y) yearRefs.current[y] = el;
   }, []);
+  const tracksRef = useRef<HTMLDivElement | null>(null);
+  const trackListRef = useRef<HTMLDivElement | null>(null);
+  const trackWin = useVirtualRows(starredTracks.length, TRACK_ROW_H, scrollContainer, trackListRef);
 
   // Enrich albums with missing years from iTunes API
   const enrichedAlbums = useEnrichedAlbums(albums);
@@ -189,25 +161,29 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
 
   const availableYears = useMemo(() => {
     const years = new Set<string>();
-    baseAlbums.forEach(a => { if (a.year) years.add(a.year); });
+    baseAlbums.forEach(a => { years.add(yearKey(a)); });
     return years;
   }, [baseAlbums]);
 
   const sortedYears = useMemo(() =>
-    Array.from(availableYears).sort((a: string, b: string) => parseInt(b) - parseInt(a)),
+    Array.from(availableYears).sort((a: string, b: string) => {
+      // Unknown year sorts last; everything else newest first.
+      if (a === UNKNOWN_YEAR) return b === UNKNOWN_YEAR ? 0 : 1;
+      if (b === UNKNOWN_YEAR) return -1;
+      return parseInt(b) - parseInt(a);
+    }),
     [availableYears]
   );
 
   const groupedAlbums = useMemo(() => {
     const albumsToGroup = filterYear
-      ? baseAlbums.filter(a => a.year === filterYear)
+      ? baseAlbums.filter(a => yearKey(a) === filterYear)
       : baseAlbums;
     const groups: Record<string, Album[]> = {};
     albumsToGroup.forEach(a => {
-      if (a.year) {
-        if (!groups[a.year]) groups[a.year] = [];
-        groups[a.year].push(a);
-      }
+      const key = yearKey(a);
+      if (!groups[key]) groups[key] = [];
+      groups[key].push(a);
     });
     return groups;
   }, [baseAlbums, filterYear]);
@@ -230,15 +206,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
   // ─── Virtual scroll infrastructure ───
   const outerRef = useRef<HTMLDivElement>(null);
   const flatGridRef = useRef<HTMLDivElement>(null);
-  const albumRefs = useRef<Record<string, HTMLDivElement | null>>({});
   const [gridCols, setGridCols] = useState(6);
 
   // Flat view: which item indices are rendered
   const [flatStart, setFlatStart] = useState(0);
   const [flatEnd, setFlatEnd] = useState(100);
 
-  // Time view: which year groups are rendered (generous buffer so you never see blanks)
-  const [visibleYears, setVisibleYears] = useState<Set<string>>(() => new Set(yearsToRender));
+  // Time view: which year groups are rendered (generous buffer so you never see blanks).
+  // Starts empty and is measured in a layout effect before first paint, so the
+  // first commit does not mount every cover only to drop most of them again.
+  const [visibleYears, setVisibleYears] = useState<Set<string>>(() => new Set());
 
   // Compute year group layout (cumulative positions + heights)
   const yearLayout = useMemo(() => {
@@ -262,31 +239,8 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
   const flatTopOffset = flatStartRow * ROW_H;
   const flatVisibleItems = arrangedAlbums.slice(flatStart, flatEnd);
 
-  // ─── Preload all album covers into browser cache ───
-  useEffect(() => {
-    const urls = baseAlbums.map(a => a.cover).filter(Boolean);
-    if (urls.length === 0) return;
-    let cancelled = false;
-    let idx = 0;
-    const BATCH = 30;
-    const DELAY = 30;
-
-    function loadBatch() {
-      if (cancelled || idx >= urls.length) return;
-      const end = Math.min(idx + BATCH, urls.length);
-      for (; idx < end; idx++) {
-        const img = new Image();
-        img.src = urls[idx];
-      }
-      setTimeout(loadBatch, DELAY);
-    }
-
-    const id = setTimeout(loadBatch, 100);
-    return () => { cancelled = true; clearTimeout(id); };
-  }, [baseAlbums]);
-
   // ─── Scroll + resize handler: measure cols, compute visible ranges ───
-  useEffect(() => {
+  useLayoutEffect(() => {
     const scrollEl = scrollContainer?.current;
     const outerEl = outerRef.current;
     if (!outerEl) return;
@@ -337,7 +291,10 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
             visible.add(g.year);
           }
         }
-        setVisibleYears(visible);
+        // Only commit when the set actually changed: a new Set every scroll frame
+        // re-rendered the whole view (all mounted cards) on each frame.
+        setVisibleYears(prev =>
+          prev.size === visible.size && [...visible].every(y => prev.has(y)) ? prev : visible);
       }
     };
 
@@ -413,12 +370,12 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
   };
 
   // Show connect prompt if not connected
-  if (!state.isConnected) {
+  if (!hasAnySource) {
     return (
       <div className="animate-fade-in pb-40 flex flex-col items-center justify-center min-h-[60vh]">
         <CloudSlash size={64} weight="light" className="text-white/20 mb-6" />
         <h2 className="text-2xl font-bold text-white/60 mb-2">Not Connected</h2>
-        <p className="text-white/40 text-sm">Go to Settings to connect to your Navidrome server.</p>
+        <p className="text-white/40 text-sm">Connect Navidrome or Spotify in Settings.</p>
       </div>
     );
   }
@@ -434,11 +391,11 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
 
   return (
     <div ref={outerRef} className="animate-fade-in pb-40">
-      <header className="flex items-end justify-between mb-8 sticky top-0 z-20 py-4 mix-blend-difference select-none">
+      <header className="flex items-end justify-between mb-8 sticky top-0 z-20 py-4 select-none sticky-scrim">
         <div>
           <h1 className="text-7xl font-medium tracking-tighter text-white mb-2">Collection</h1>
           <p className="text-white/50 text-sm tracking-wide font-mono flex items-center gap-3">
-             <span className="flex items-center gap-1.5"><HardDrives size={14} weight="light"/> NAVIDROME</span>
+             <span className="flex items-center gap-1.5"><HardDrives size={14} weight="light"/> {sourcesLabel(hasNavidrome, hasSpotify)}</span>
              <span className="w-1 h-1 rounded-full bg-white/30"></span>
              <span>{libraryFilter === 'favorites' ? `${starredTracks.length} TRACKS • ${starredAlbums.length} ALBUMS` : `${enrichedAlbums.length} ALBUMS`}</span>
              {libraryFilter !== 'all' && (
@@ -458,31 +415,16 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
              {(isLoadingAlbums || isLoadingStarred) && <CircleNotch size={12} weight="bold" className="animate-spin ml-2" />}
           </p>
         </div>
-        <div className="flex items-center gap-2" ref={filterRef}>
-          <button
-            onClick={() => { setLibraryFilter('all'); setShowFilterDropdown(false); setFilterYear(null); }}
-            className={`px-6 py-2 rounded-full border text-xs font-bold uppercase transition-colors ${
-              libraryFilter === 'all'
-                ? 'border-white/20 bg-white text-black'
-                : 'border-white/10 bg-transparent text-white/50 hover:text-white hover:border-white/40'
-            }`}
-          >
-            All
-          </button>
-          <button
-            onClick={() => setShowFilterDropdown(!showFilterDropdown)}
-            className={`px-6 py-2 rounded-full border text-xs font-bold uppercase transition-colors ${
-              libraryFilter !== 'all' || viewMode === 'time'
-                ? 'border-white/20 bg-white text-black'
-                : 'border-white/10 bg-transparent text-white/50 hover:text-white hover:border-white/40'
-            }`}
-          >
-            {libraryFilter === 'all' ? 'Filter' : libraryFilter === 'favorites' ? 'Favorites' : 'Filter'}
-          </button>
-          {showFilterDropdown && (
+        <FilterBar
+          allActive={libraryFilter === 'all'}
+          onAll={() => { setLibraryFilter('all'); setFilterYear(null); }}
+          filterActive={libraryFilter !== 'all' || viewMode === 'time'}
+          filterLabel={libraryFilter === 'all' ? 'Filter' : libraryFilter === 'favorites' ? 'Favorites' : 'Filter'}
+          options={(close) => (
             <>
-              <div className="w-px h-6 bg-white/10 mx-1" />
-              <button
+              <OptionPill
+                active={libraryFilter === 'favorites'}
+                className="flex items-center gap-2"
                 onClick={() => {
                   if (libraryFilter === 'favorites') {
                     setLibraryFilter('all');
@@ -490,26 +432,21 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
                     setLibraryFilter('favorites');
                     refreshStarred();
                   }
-                  setShowFilterDropdown(false);
+                  close();
                 }}
-                className={`px-5 py-2 rounded-full text-xs font-bold uppercase transition-colors flex items-center gap-2 ${
-                  libraryFilter === 'favorites' ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20 hover:text-white'
-                }`}
               >
                 <ChromeIcon name="heart" size={12} />
                 Favorites
-              </button>
-              <button
-                onClick={() => { setViewMode(viewMode === 'time' ? 'flat' : 'time'); setShowFilterDropdown(false); }}
-                className={`px-5 py-2 rounded-full text-xs font-bold uppercase transition-colors ${
-                  viewMode === 'time' ? 'bg-white text-black' : 'bg-white/10 text-white/70 hover:bg-white/20 hover:text-white'
-                }`}
+              </OptionPill>
+              <OptionPill
+                active={viewMode === 'time'}
+                onClick={() => { setViewMode(viewMode === 'time' ? 'flat' : 'time'); close(); }}
               >
                 Time
-              </button>
+              </OptionPill>
             </>
           )}
-        </div>
+        />
       </header>
 
       {/* Albums Section */}
@@ -525,7 +462,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
             <>
               <p className="text-white/40 text-sm">No albums found in your library.</p>
               <button
-                onClick={refreshAlbums}
+                onClick={() => { refreshAll(); }}
                 className="mt-4 px-4 py-2 text-sm text-white/60 hover:text-white border border-white/20 rounded-full transition-colors"
               >
                 Refresh
@@ -542,7 +479,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
                 return isVisible ? (
                   <div
                     key={year}
-                    ref={el => { yearRefs.current[year] = el; }}
+                    ref={setYearRef}
                     data-year={year}
                     className="mb-8"
                   >
@@ -565,7 +502,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
                           onNavigate={onNavigateToAlbum}
                           onNavigateToArtist={onNavigateToArtist}
                           onContextMenu={onContextMenu}
-                          cardRef={el => { albumRefs.current[item.id] = el; }}
                         />
                       ))}
                     </div>
@@ -573,7 +509,7 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
                 ) : (
                   <div
                     key={year}
-                    ref={el => { yearRefs.current[year] = el; }}
+                    ref={setYearRef}
                     data-year={year}
                     style={{ height: contentH, marginBottom: YEAR_GROUP_MB }}
                   />
@@ -582,17 +518,15 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
             </div>
 
             {/* Dock rail — sticky sidebar flush right */}
-            <div className="w-10 shrink-0 -mr-10">
-              <div className="sticky top-[calc(50vh-7rem)] -translate-y-1/2 flex justify-end z-30">
-                <TemporalDock
-                  years={sortedYears}
-                  activeYear={activeYear}
-                  filterYear={filterYear}
-                  onYearClick={handleYearClick}
-                  onYearDoubleClick={handleYearDoubleClick}
-                />
-              </div>
-            </div>
+            <DockColumn>
+              <TemporalDock
+                items={sortedYears}
+                active={activeYear}
+                selected={filterYear}
+                onItemClick={handleYearClick}
+                onItemDoubleClick={handleYearDoubleClick}
+              />
+            </DockColumn>
           </div>
         ) : (
           // Flat grid view — virtual: only visible rows are in the DOM
@@ -620,7 +554,6 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
                   onNavigate={onNavigateToAlbum}
                   onNavigateToArtist={onNavigateToArtist}
                   onContextMenu={onContextMenu}
-                  cardRef={el => { albumRefs.current[item.id] = el; }}
                 />
               ))}
             </div>
@@ -631,27 +564,34 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onPlayAlbum, onNavigat
       {libraryFilter === 'favorites' && starredTracks.length > 0 && (
         <div ref={tracksRef} className="mt-8">
           <h2 className="text-lg font-bold text-white/60 mb-4 uppercase tracking-widest">Favorite Tracks</h2>
-          <div className="space-y-1">
-            {starredTracks.map((track: Track) => (
+          {/* Windowed: only the rows near the viewport are mounted (417+ liked songs) */}
+          <div ref={trackListRef} style={{ height: trackWin.totalHeight, position: 'relative' }}>
+            <div className="space-y-1" style={{ transform: `translateY(${trackWin.topPad}px)` }}>
+            {starredTracks.slice(trackWin.start, trackWin.end).map((track: Track) => (
               <div
                 key={track.id}
                 onClick={() => onPlayTrack?.(track, starredTracks)}
                 onContextMenu={(e) => onContextMenu(e, track, "Track")}
                 className="group flex items-center gap-4 p-3 rounded-lg cursor-pointer hover:bg-white/[0.06] transition-colors"
+                style={{ height: TRACK_ROW_H - 4 }}
               >
-                <img src={track.cover} className="w-12 h-12 rounded object-cover" alt={track.title} />
+                <img src={coverAt(track.cover, 48)} width={48} height={48} loading="lazy" decoding="async" className="w-12 h-12 rounded object-cover" alt={track.title} />
                 <div className="flex-1 min-w-0">
-                  <p className="text-white truncate">{track.title}</p>
+                  <p className="text-white truncate flex items-center gap-2">
+                    <span className="truncate">{track.title}</span>
+                    <SourceDot source={track.source} className="shrink-0" />
+                  </p>
                   <p className="text-xs text-white/40 truncate">
-                    <ArtistLink artistName={track.artist} artistId={track.artistId} onNavigate={onNavigateToArtist} /> • {track.album}
+                    <TrackArtists track={track} onNavigate={onNavigateToArtist} /> • {track.album}
                   </p>
                 </div>
                 <span className="text-xs font-mono text-white/30">{track.duration}</span>
               </div>
             ))}
+            </div>
           </div>
         </div>
       )}
     </div>
   );
-};
+});

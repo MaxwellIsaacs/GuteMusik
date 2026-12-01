@@ -1,0 +1,10 @@
+{
+  "id": "37i9dQZF1DXcBWIGoYBM5M",
+  "uri": "spotify:playlist:37i9dQZF1DXcBWIGoYBM5M",
+  "type": "playlist",
+  "name": "Mine",
+  "description": "My own mix",
+  "owner": { "id": "listener", "display_name": "Max" },
+  "images": [{ "url": "https://mosaic.scdn.co/640/mine", "width": 640, "height": 640 }],
+  "items": { "href": "https://api.spotify.com/v1/playlists/37i9dQZF1DXcBWIGoYBM5M/items", "total": 5 }
+}

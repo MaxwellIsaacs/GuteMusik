@@ -1,5 +1,7 @@
 import React, { useMemo } from 'react';
-import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
+import { Track } from '../types';
+import { artistLookup, trackCredits } from '../utils/trackArtists';
 
 interface ArtistLinkProps {
   artistName: string;
@@ -9,14 +11,13 @@ interface ArtistLinkProps {
 }
 
 export function ArtistLink({ artistName, artistId, onNavigate, className = '' }: ArtistLinkProps) {
-  const { artists } = useServer();
+  const { artists } = useLibrary();
 
-  // Look up artist ID by name if not provided
-  const resolvedArtistId = useMemo(() => {
-    if (artistId) return artistId;
-    const artist = artists.find(a => a.name.toLowerCase() === artistName.toLowerCase());
-    return artist?.id;
-  }, [artistId, artistName, artists]);
+  // Look up artist ID by name (case/accent-insensitive) if not provided
+  const resolvedArtistId = useMemo(
+    () => artistId || artistLookup(artists)(artistName),
+    [artistId, artistName, artists],
+  );
 
   // Don't make clickable if unknown artist or no ID found
   const isClickable = resolvedArtistId && artistName && artistName !== 'Unknown Artist';
@@ -39,5 +40,32 @@ export function ArtistLink({ artistName, artistId, onNavigate, className = '' }:
     >
       {artistName}
     </span>
+  );
+}
+
+interface TrackArtistsProps {
+  track: Pick<Track, 'artist' | 'artistId' | 'artists'>;
+  onNavigate: (artistId: string) => void;
+  /** Applied to each name. */
+  className?: string;
+}
+
+/** A track's artist line with every credited artist its own link: "Kanye West, Lil Pump". */
+export function TrackArtists({ track, onNavigate, className }: TrackArtistsProps) {
+  const { artists } = useLibrary();
+  const { artist, artistId, artists: credits } = track;
+  const parts = useMemo(
+    () => trackCredits({ artist, artistId, artists: credits }, artistLookup(artists)),
+    [artist, artistId, credits, artists],
+  );
+  return (
+    <>
+      {parts.map((p, i) => (
+        <React.Fragment key={i}>
+          {p.sep}
+          <ArtistLink artistName={p.name} artistId={p.id} onNavigate={onNavigate} className={className} />
+        </React.Fragment>
+      ))}
+    </>
   );
 }

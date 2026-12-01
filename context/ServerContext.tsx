@@ -1,6 +1,14 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, useMemo, ReactNode } from 'react';
 import { SubsonicAPI, ServerConfig } from '../services/subsonic';
-import { Album, Track, Playlist, Artist } from '../types';
+import { Track, Playlist } from '../types';
+import { saveCredentials, loadCredentials, clearCredentials } from '../services/credentialStore';
+import {
+  librarySetLiked, librarySubsonicConnect, librarySubsonicDisconnect, librarySync,
+} from '../services/library/rustLibrary';
+import { perfMark } from '../utils/perf';
+
+// Connection + Navidrome write operations (playlists, stars) + the play queue.
+// Library lists live in Rust and are read through LibraryContext.
 
 interface ServerState {
   isConnected: boolean;
@@ -9,13 +17,9 @@ interface ServerState {
   serverUrl: string | null;
 }
 
-interface SearchResults {
-  songs: Track[];
-  albums: Album[];
-  artists: Artist[];
-}
-
 interface ServerContextType {
+  /** Saved credentials are still being read at startup (no connect started yet). */
+  isRestoring: boolean;
   // Connection state
   state: ServerState;
   api: SubsonicAPI | null;
@@ -24,52 +28,34 @@ interface ServerContextType {
   connect: (config: ServerConfig) => Promise<boolean>;
   disconnect: () => void;
 
-  // Data
-  albums: Album[];
-  artists: Artist[];
-  playlists: Playlist[];
-  queueTracks: Track[];
-
-  // Data loading states
-  isLoadingAlbums: boolean;
-  isLoadingArtists: boolean;
-  isLoadingPlaylists: boolean;
-
-  // Data fetching
-  refreshAlbums: () => Promise<void>;
-  refreshArtists: () => Promise<void>;
-  refreshPlaylists: () => Promise<void>;
-  refreshAll: () => Promise<void>;
-
   // Queue management
-  setQueueTracks: (tracks: Track[]) => void;
+  queueTracks: Track[];
+  setQueueTracks: React.Dispatch<React.SetStateAction<Track[]>>;
   addToQueue: (track: Track) => void;
 
-  // Playlist management
+  // Playlist management (Navidrome only; the Rust library re-syncs playlists after each).
+  // All reject when Navidrome isn't connected or the server refuses.
   updatePlaylistInfo: (id: string, name?: string, description?: string) => Promise<void>;
-  createPlaylist: (name: string) => Promise<Playlist | undefined>;
+  createPlaylist: (name: string, description?: string) => Promise<Playlist>;
+  /** Creates (or, given `playlistId`, overwrites) a Navidrome playlist holding exactly `songIds`. */
+  savePlaylistSongs: (name: string, songIds: string[], playlistId?: string) => Promise<Playlist>;
   deletePlaylist: (id: string) => Promise<void>;
   addToPlaylist: (playlistId: string, songIds: string[]) => Promise<void>;
   removeFromPlaylist: (playlistId: string, songIndexes: number[]) => Promise<void>;
+  /** Navidrome song search (for matching Spotify tracks on export); rejects when disconnected. */
+  searchNavidromeSongs: (query: string) => Promise<Track[]>;
 
   // Favorites
-  starredTracks: Track[];
-  starredAlbums: Album[];
-  isLoadingStarred: boolean;
-  refreshStarred: () => Promise<void>;
   toggleStar: (id: string, type: 'song' | 'album', currentlyStarred: boolean) => Promise<boolean>;
-
-  // Search
-  searchQuery: string;
-  searchResults: SearchResults;
-  isSearching: boolean;
-  search: (query: string) => Promise<void>;
-  clearSearch: () => void;
 }
 
 const ServerContext = createContext<ServerContextType | null>(null);
 
-const STORAGE_KEY = 'lumina-server-config';
+const LEGACY_STORAGE_KEY = 'lumina-server-config';
+
+const syncPlaylists = () => librarySync({ navidrome: true, spotify: false }, 'playlists').catch(() => {});
+
+const notConnected = () => new Error('Navidrome is not connected');
 
 export function ServerProvider({ children }: { children: ReactNode }) {
   const [state, setState] = useState<ServerState>({
@@ -79,63 +65,27 @@ export function ServerProvider({ children }: { children: ReactNode }) {
     serverUrl: null,
   });
 
+  const [isRestoring, setIsRestoring] = useState(true);
   const [api, setApi] = useState<SubsonicAPI | null>(null);
-
-  // Data state
-  const [albums, setAlbums] = useState<Album[]>([]);
-  const [artists, setArtists] = useState<Artist[]>([]);
-  const [playlists, setPlaylists] = useState<Playlist[]>([]);
   const [queueTracks, setQueueTracks] = useState<Track[]>([]);
 
-  // Loading states
-  const [isLoadingAlbums, setIsLoadingAlbums] = useState(false);
-  const [isLoadingArtists, setIsLoadingArtists] = useState(false);
-  const [isLoadingPlaylists, setIsLoadingPlaylists] = useState(false);
-  const [isLoadingStarred, setIsLoadingStarred] = useState(false);
-
-  // Starred/Favorites state
-  const [starredTracks, setStarredTracks] = useState<Track[]>([]);
-  const [starredAlbums, setStarredAlbums] = useState<Album[]>([]);
-
-  // Search state
-  const [searchQuery, setSearchQuery] = useState('');
-  const [searchResults, setSearchResults] = useState<SearchResults>({ songs: [], albums: [], artists: [] });
-  const [isSearching, setIsSearching] = useState(false);
-
-  // Connect to server
+  // Connect to server: the Rust library pings it (keep-alive client) and keeps
+  // the credentials for list fetches; the TS API handles single-item calls.
   const connect = useCallback(async (config: ServerConfig): Promise<boolean> => {
     setState(prev => ({ ...prev, isConnecting: true, error: null }));
-
+    const t0 = performance.now();
     try {
-      const newApi = new SubsonicAPI(config);
-      const success = await newApi.ping();
-
-      if (success) {
-        setApi(newApi);
-        setState({
-          isConnected: true,
-          isConnecting: false,
-          error: null,
-          serverUrl: config.url,
-        });
-
-        // Save config to localStorage
-        localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
-
-        return true;
-      } else {
-        setState(prev => ({
-          ...prev,
-          isConnecting: false,
-          error: 'Failed to connect to server',
-        }));
-        return false;
-      }
+      await librarySubsonicConnect(config.url, config.username, config.password);
+      perfMark('subsonic connect (ping)', t0);
+      setApi(new SubsonicAPI(config));
+      setState({ isConnected: true, isConnecting: false, error: null, serverUrl: config.url });
+      saveCredentials(config).catch(() => {});
+      return true;
     } catch (error) {
       setState(prev => ({
         ...prev,
         isConnecting: false,
-        error: error instanceof Error ? error.message : 'Connection failed',
+        error: error instanceof Error ? error.message : (typeof error === 'string' ? error : 'Connection failed'),
       }));
       return false;
     }
@@ -144,279 +94,159 @@ export function ServerProvider({ children }: { children: ReactNode }) {
   // Disconnect from server
   const disconnect = useCallback(() => {
     setApi(null);
-    setAlbums([]);
-    setArtists([]);
-    setPlaylists([]);
     setQueueTracks([]);
-    setStarredTracks([]);
-    setStarredAlbums([]);
-    setSearchQuery('');
-    setSearchResults({ songs: [], albums: [], artists: [] });
-    setState({
-      isConnected: false,
-      isConnecting: false,
-      error: null,
-      serverUrl: null,
-    });
-    localStorage.removeItem(STORAGE_KEY);
+    setState({ isConnected: false, isConnecting: false, error: null, serverUrl: null });
+    librarySubsonicDisconnect().catch(() => {});
+    clearCredentials().catch(() => {});
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
   }, []);
 
-  // Fetch albums
-  const refreshAlbums = useCallback(async () => {
-    if (!api) return;
-    setIsLoadingAlbums(true);
-    try {
-      const data = await api.getAlbums('newest');
-      setAlbums(data);
-    } catch (error) {
-      console.error('Failed to fetch albums:', error);
-    } finally {
-      setIsLoadingAlbums(false);
-    }
-  }, [api]);
-
-  // Fetch artists
-  const refreshArtists = useCallback(async () => {
-    if (!api) return;
-    setIsLoadingArtists(true);
-    try {
-      const data = await api.getArtists();
-      setArtists(data);
-    } catch (error) {
-      console.error('Failed to fetch artists:', error);
-    } finally {
-      setIsLoadingArtists(false);
-    }
-  }, [api]);
-
-  // Fetch playlists
-  const refreshPlaylists = useCallback(async () => {
-    if (!api) return;
-    setIsLoadingPlaylists(true);
-    try {
-      const data = await api.getPlaylists();
-      setPlaylists(data);
-    } catch (error) {
-      console.error('Failed to fetch playlists:', error);
-    } finally {
-      setIsLoadingPlaylists(false);
-    }
-  }, [api]);
-
-  // Fetch starred/favorites
-  const refreshStarred = useCallback(async () => {
-    if (!api) return;
-    setIsLoadingStarred(true);
-    try {
-      const data = await api.getStarred();
-      setStarredTracks(data.songs);
-      setStarredAlbums(data.albums);
-    } catch (error) {
-      console.error('Failed to fetch starred:', error);
-    } finally {
-      setIsLoadingStarred(false);
-    }
-  }, [api]);
-
-  // Refresh all data
-  const refreshAll = useCallback(async () => {
-    await Promise.all([refreshAlbums(), refreshArtists(), refreshPlaylists(), refreshStarred()]);
-  }, [refreshAlbums, refreshArtists, refreshPlaylists, refreshStarred]);
-
-  // Add track to queue
   const addToQueue = useCallback((track: Track) => {
     setQueueTracks(prev => [...prev, track]);
   }, []);
 
-  // Update playlist info (name and/or description)
   const updatePlaylistInfo = useCallback(async (id: string, name?: string, description?: string) => {
-    if (!api) return;
+    if (!api) throw notConnected();
     try {
       await api.updatePlaylist(id, name, description);
-      await refreshPlaylists();
+      await syncPlaylists();
     } catch (error) {
       console.error('Failed to update playlist:', error);
       throw error;
     }
-  }, [api, refreshPlaylists]);
+  }, [api]);
 
-  // Create a new playlist
-  const createPlaylist = useCallback(async (name: string): Promise<Playlist | undefined> => {
-    if (!api) return undefined;
+  const createPlaylist = useCallback(async (name: string, description?: string): Promise<Playlist> => {
+    if (!api) throw notConnected();
     try {
       const playlist = await api.createPlaylist(name);
-      await refreshPlaylists();
-      return playlist;
+      if (description) {
+        await api.updatePlaylist(playlist.id, undefined, description).catch(e => console.error('Failed to set playlist description:', e));
+      }
+      await syncPlaylists();
+      return { ...playlist, desc: description || playlist.desc, source: 'navidrome' };
     } catch (error) {
       console.error('Failed to create playlist:', error);
-      return undefined;
+      throw error;
     }
-  }, [api, refreshPlaylists]);
+  }, [api]);
 
-  // Delete a playlist
+  const savePlaylistSongs = useCallback(async (name: string, songIds: string[], playlistId?: string): Promise<Playlist> => {
+    if (!api) throw notConnected();
+    try {
+      let playlist: Playlist;
+      try {
+        playlist = await api.savePlaylistSongs(name, songIds, playlistId);
+      } catch (e) {
+        // The earlier export target may have been deleted on the server: make a fresh one.
+        if (!playlistId) throw e;
+        playlist = await api.savePlaylistSongs(name, songIds);
+      }
+      await syncPlaylists();
+      return playlist;
+    } catch (error) {
+      console.error('Failed to save playlist:', error);
+      throw error;
+    }
+  }, [api]);
+
   const deletePlaylist = useCallback(async (id: string): Promise<void> => {
-    if (!api) return;
+    if (!api) throw notConnected();
     try {
       await api.deletePlaylist(id);
-      await refreshPlaylists();
+      await syncPlaylists();
     } catch (error) {
       console.error('Failed to delete playlist:', error);
       throw error;
     }
-  }, [api, refreshPlaylists]);
+  }, [api]);
 
-  // Add tracks to a playlist
   const addToPlaylist = useCallback(async (playlistId: string, songIds: string[]): Promise<void> => {
-    if (!api) return;
+    if (!api) throw notConnected();
     try {
       await api.addToPlaylist(playlistId, songIds);
-      await refreshPlaylists();
+      await syncPlaylists();
     } catch (error) {
       console.error('Failed to add to playlist:', error);
       throw error;
     }
-  }, [api, refreshPlaylists]);
+  }, [api]);
 
-  // Remove tracks from a playlist by index
   const removeFromPlaylist = useCallback(async (playlistId: string, songIndexes: number[]): Promise<void> => {
-    if (!api) return;
+    if (!api) throw notConnected();
     try {
       await api.removeFromPlaylist(playlistId, songIndexes);
+      // Without this the grid's track count stayed stale after a removal.
+      await syncPlaylists();
     } catch (error) {
       console.error('Failed to remove from playlist:', error);
       throw error;
     }
   }, [api]);
 
-  // Toggle star status for a song or album
+  const searchNavidromeSongs = useCallback(async (query: string): Promise<Track[]> => {
+    if (!api) throw notConnected();
+    return (await api.search(query)).songs.map(t => ({ ...t, source: 'navidrome' as const }));
+  }, [api]);
+
+  // Toggle star status for a song or album; the Rust snapshot is patched at once
+  // and the real starred list re-synced in the background.
   const toggleStar = useCallback(async (id: string, type: 'song' | 'album', currentlyStarred: boolean): Promise<boolean> => {
     if (!api) return false;
     try {
-      if (currentlyStarred) {
-        await api.unstar(id, type);
-      } else {
-        await api.star(id, type);
-      }
-      // Refresh starred list to reflect changes
-      await refreshStarred();
+      if (currentlyStarred) await api.unstar(id, type);
+      else await api.star(id, type);
+      await librarySetLiked(id, !currentlyStarred).catch(() => {});
+      librarySync({ navidrome: true, spotify: false }, 'starred').catch(() => {});
       return true;
     } catch (error) {
       console.error('Failed to toggle star:', error);
       return false;
     }
-  }, [api, refreshStarred]);
-
-  // Search
-  const search = useCallback(async (query: string) => {
-    setSearchQuery(query);
-    if (!query.trim()) {
-      setSearchResults({ songs: [], albums: [], artists: [] });
-      return;
-    }
-    if (!api) return;
-    setIsSearching(true);
-    try {
-      const results = await api.search(query);
-      setSearchResults(results);
-    } catch (error) {
-      console.error('Search failed:', error);
-      setSearchResults({ songs: [], albums: [], artists: [] });
-    } finally {
-      setIsSearching(false);
-    }
   }, [api]);
 
-  const clearSearch = useCallback(() => {
-    setSearchQuery('');
-    setSearchResults({ songs: [], albums: [], artists: [] });
-  }, []);
-
-  // Auto-connect on mount if config exists
+  // Auto-connect on mount if config exists (secure store, with legacy localStorage migration)
   useEffect(() => {
-    const savedConfig = localStorage.getItem(STORAGE_KEY);
-    if (savedConfig) {
-      try {
-        const config: ServerConfig = JSON.parse(savedConfig);
-        connect(config);
-      } catch (error) {
-        console.error('Failed to parse saved config:', error);
-        localStorage.removeItem(STORAGE_KEY);
+    (async () => {
+      const creds = await loadCredentials().catch(() => null);
+      setIsRestoring(false);
+      if (creds) {
+        connect(creds);
+        return;
       }
-    }
+      const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+      if (legacy) {
+        try {
+          const config: ServerConfig = JSON.parse(legacy);
+          connect(config);
+          saveCredentials(config).then(() => localStorage.removeItem(LEGACY_STORAGE_KEY)).catch(() => {});
+        } catch {
+          localStorage.removeItem(LEGACY_STORAGE_KEY);
+        }
+      }
+    })();
   }, [connect]);
 
-  // Fetch data when connected
-  useEffect(() => {
-    if (state.isConnected && api) {
-      refreshAll();
-    }
-  }, [state.isConnected, api, refreshAll]);
-
   const value = useMemo<ServerContextType>(() => ({
+    isRestoring,
     state,
     api,
     connect,
     disconnect,
-    albums,
-    artists,
-    playlists,
     queueTracks,
-    isLoadingAlbums,
-    isLoadingArtists,
-    isLoadingPlaylists,
-    refreshAlbums,
-    refreshArtists,
-    refreshPlaylists,
-    refreshAll,
     setQueueTracks,
     addToQueue,
     updatePlaylistInfo,
     createPlaylist,
+    savePlaylistSongs,
     deletePlaylist,
     addToPlaylist,
     removeFromPlaylist,
-    starredTracks,
-    starredAlbums,
-    isLoadingStarred,
-    refreshStarred,
+    searchNavidromeSongs,
     toggleStar,
-    searchQuery,
-    searchResults,
-    isSearching,
-    search,
-    clearSearch,
   }), [
-    state,
-    api,
-    connect,
-    disconnect,
-    albums,
-    artists,
-    playlists,
-    queueTracks,
-    isLoadingAlbums,
-    isLoadingArtists,
-    isLoadingPlaylists,
-    refreshAlbums,
-    refreshArtists,
-    refreshPlaylists,
-    refreshAll,
-    addToQueue,
-    updatePlaylistInfo,
-    createPlaylist,
-    deletePlaylist,
-    addToPlaylist,
-    removeFromPlaylist,
-    starredTracks,
-    starredAlbums,
-    isLoadingStarred,
-    refreshStarred,
-    toggleStar,
-    searchQuery,
-    searchResults,
-    isSearching,
-    search,
-    clearSearch,
+    isRestoring, state, api, connect, disconnect, queueTracks, setQueueTracks, addToQueue,
+    updatePlaylistInfo, createPlaylist, savePlaylistSongs, deletePlaylist, addToPlaylist, removeFromPlaylist, searchNavidromeSongs, toggleStar,
   ]);
 
   return (

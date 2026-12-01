@@ -2,6 +2,7 @@ use parking_lot::Mutex;
 use portable_pty::{native_pty_system, CommandBuilder, PtyPair, PtySize};
 use std::collections::HashMap;
 use std::io::{Read, Write};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::thread;
 use tauri::{AppHandle, Emitter, State};
@@ -9,6 +10,8 @@ use tauri::{AppHandle, Emitter, State};
 pub struct TerminalInstance {
     pty_pair: PtyPair,
     writer: Box<dyn Write + Send>,
+    /// Signal reader thread to stop when terminal is killed.
+    shutdown: Arc<AtomicBool>,
 }
 
 #[derive(Default)]
@@ -25,6 +28,14 @@ pub async fn terminal_spawn(
     cols: u16,
     rows: u16,
 ) -> Result<(), String> {
+    // Kill any existing terminal with the same ID first
+    {
+        let mut terminals = state.terminals.lock();
+        if let Some(old) = terminals.remove(&id) {
+            old.lock().shutdown.store(true, Ordering::Relaxed);
+        }
+    }
+
     let pty_system = native_pty_system();
 
     let pty_pair = pty_system
@@ -36,30 +47,16 @@ pub async fn terminal_spawn(
         })
         .map_err(|e| format!("Failed to open PTY: {}", e))?;
 
-    // Determine the shell to use
     let shell = std::env::var("SHELL").unwrap_or_else(|_| "/bin/bash".to_string());
 
     let mut cmd = CommandBuilder::new(&shell);
-    cmd.arg("-l"); // Login shell
+    cmd.arg("-l");
 
-    // Set working directory (expand ~ to home directory)
     if let Some(dir) = cwd {
-        let expanded = if dir.starts_with("~/") {
-            if let Some(home) = std::env::var_os("HOME") {
-                let home_str = home.to_string_lossy();
-                format!("{}{}", home_str, &dir[1..])
-            } else {
-                dir
-            }
-        } else if dir == "~" {
-            std::env::var("HOME").unwrap_or(dir)
-        } else {
-            dir
-        };
+        let expanded = expand_home(&dir);
         cmd.cwd(&expanded);
     }
 
-    // Spawn the shell
     let mut child = pty_pair
         .slave
         .spawn_command(cmd)
@@ -75,38 +72,51 @@ pub async fn terminal_spawn(
         .try_clone_reader()
         .map_err(|e| format!("Failed to get PTY reader: {}", e))?;
 
+    let shutdown = Arc::new(AtomicBool::new(false));
+
     let terminal = Arc::new(Mutex::new(TerminalInstance {
         pty_pair,
         writer,
+        shutdown: shutdown.clone(),
     }));
 
     state.terminals.lock().insert(id.clone(), terminal);
 
-    // Spawn a thread to read output from the PTY
+    // Reader thread — stops when shutdown flag is set or EOF
     let app_clone = app.clone();
     let id_clone = id.clone();
+    let shutdown_clone = shutdown.clone();
     thread::spawn(move || {
         let mut buf = [0u8; 4096];
         loop {
+            if shutdown_clone.load(Ordering::Relaxed) {
+                break;
+            }
             match reader.read(&mut buf) {
-                Ok(0) => break, // EOF
+                Ok(0) => break,
                 Ok(n) => {
+                    if shutdown_clone.load(Ordering::Relaxed) {
+                        break;
+                    }
                     let data = String::from_utf8_lossy(&buf[..n]).to_string();
                     let _ = app_clone.emit(&format!("terminal-output-{}", id_clone), data);
                 }
                 Err(_) => break,
             }
         }
-        // Terminal closed
-        let _ = app_clone.emit(&format!("terminal-exit-{}", id_clone), ());
+        if !shutdown_clone.load(Ordering::Relaxed) {
+            let _ = app_clone.emit(&format!("terminal-exit-{}", id_clone), ());
+        }
     });
 
-    // Spawn a thread to wait for the child process
+    // Child wait thread
     let app_clone = app.clone();
     let id_clone = id.clone();
     thread::spawn(move || {
         let _ = child.wait();
-        let _ = app_clone.emit(&format!("terminal-exit-{}", id_clone), ());
+        if !shutdown.load(Ordering::Relaxed) {
+            let _ = app_clone.emit(&format!("terminal-exit-{}", id_clone), ());
+        }
     });
 
     Ok(())
@@ -163,7 +173,10 @@ pub async fn terminal_resize(
 #[tauri::command]
 pub async fn terminal_kill(state: State<'_, TerminalState>, id: String) -> Result<(), String> {
     let mut terminals = state.terminals.lock();
-    terminals.remove(&id);
+    if let Some(term) = terminals.remove(&id) {
+        // Signal threads to stop — reader will break on next iteration
+        term.lock().shutdown.store(true, Ordering::Relaxed);
+    }
     Ok(())
 }
 

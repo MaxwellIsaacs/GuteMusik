@@ -1,0 +1,22 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&limit=50",
+    "limit": 50,
+    "total": 2,
+    "cursors": { "after": "0gxyHStUsqpMadRV0Di1Qt" },
+    "next": "https://api.spotify.com/v1/me/following?type=artist&after=0gxyHStUsqpMadRV0Di1Qt&limit=50",
+    "items": [
+      {
+        "id": "0gxyHStUsqpMadRV0Di1Qt",
+        "uri": "spotify:artist:0gxyHStUsqpMadRV0Di1Qt",
+        "type": "artist",
+        "name": "Rick Astley",
+        "genres": ["dance pop", "new wave pop"],
+        "images": [
+          { "url": "https://i.scdn.co/image/rick-large", "width": 640, "height": 640 },
+          { "url": "https://i.scdn.co/image/rick-small", "width": 160, "height": 160 }
+        ]
+      }
+    ]
+  }
+}

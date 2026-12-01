@@ -1,0 +1,46 @@
+{
+  "/me/albums?limit=50": {
+    "next": null,
+    "items": [
+      { "album": { "id": "SPAL1", "uri": "spotify:album:SPAL1", "name": "Whenever You Need Somebody (2022 Remaster)", "release_date": "1987-11-12", "total_tracks": 10, "images": [], "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] } },
+      { "album": { "id": "SPAL2", "uri": "spotify:album:SPAL2", "name": "Bridge Over Troubled Water", "release_date": "1970-01-26", "total_tracks": 11, "images": [], "artists": [{ "id": "SPAR2", "uri": "spotify:artist:SPAR2", "name": "Simon & Garfunkel" }] } },
+      { "album": { "id": "SPAL3", "uri": "spotify:album:SPAL3", "name": "Beautiful Life", "release_date": "2018-07-13", "total_tracks": 12, "images": [], "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] } }
+    ]
+  },
+  "/me/following?type=artist&limit=50": {
+    "artists": {
+      "next": null,
+      "items": [
+        { "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley", "genres": ["dance pop"], "images": [] },
+        { "id": "SPAR3", "uri": "spotify:artist:SPAR3", "name": "Spotify Only Band", "genres": [], "images": [] }
+      ]
+    }
+  },
+  "/artists/SPAR1": { "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley", "images": [] },
+  "/artists/SPAR1/albums?include_groups=album,single,appears_on,compilation&limit=50": {
+    "next": null,
+    "items": [
+      { "id": "SPAL1", "uri": "spotify:album:SPAL1", "name": "Whenever You Need Somebody (2022 Remaster)", "release_date": "1987-11-12", "total_tracks": 10, "images": [], "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] },
+      { "id": "SPAL3", "uri": "spotify:album:SPAL3", "name": "Beautiful Life", "release_date": "2018-07-13", "total_tracks": 12, "images": [], "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] }
+    ]
+  },
+  "/albums/SPAL3": {
+    "id": "SPAL3", "uri": "spotify:album:SPAL3", "name": "Beautiful Life", "release_date": "2018-07-13", "total_tracks": 1, "images": [],
+    "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }],
+    "tracks": { "next": null, "items": [
+      { "id": "SPTR3", "uri": "spotify:track:SPTR3", "type": "track", "name": "Beautiful Life", "duration_ms": 200000, "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] }
+    ] }
+  },
+  "/search?q=rick&type=track,album,artist&limit=10": {
+    "tracks": { "next": null, "items": [
+      { "id": "SPTR1", "uri": "spotify:track:SPTR1", "type": "track", "name": "Never Gonna Give You Up", "duration_ms": 213573, "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }], "album": { "id": "SPAL1", "uri": "spotify:album:SPAL1", "name": "Whenever You Need Somebody (2022 Remaster)", "images": [] } },
+      { "id": "SPTR2", "uri": "spotify:track:SPTR2", "type": "track", "name": "Cry for Help", "duration_ms": 290000, "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }], "album": { "id": "SPAL4", "uri": "spotify:album:SPAL4", "name": "Free", "images": [] } }
+    ] },
+    "albums": { "next": null, "items": [
+      { "id": "SPAL1", "uri": "spotify:album:SPAL1", "name": "Whenever You Need Somebody (2022 Remaster)", "release_date": "1987-11-12", "total_tracks": 10, "images": [], "artists": [{ "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley" }] }
+    ] },
+    "artists": { "next": null, "items": [
+      { "id": "SPAR1", "uri": "spotify:artist:SPAR1", "name": "Rick Astley", "genres": [], "images": [] }
+    ] }
+  }
+}

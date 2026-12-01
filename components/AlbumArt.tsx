@@ -27,12 +27,14 @@ export const AlbumArt: React.FC<AlbumArtProps> = ({
   alt,
   onSaveCover,
 }) => {
-  const { coverUrl, isFallback, isLoading, fallbackSource } = useAlbumCover(
+  const { coverUrl, isFallback, isLoading } = useAlbumCover(
     serverCover,
     artist,
     album,
     trackId
   );
+  // The URL a fallback cover was found at; saving it writes it to the server.
+  const fallbackSource = isFallback ? coverUrl : undefined;
 
   const [showPopup, setShowPopup] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
@@ -81,7 +83,7 @@ export const AlbumArt: React.FC<AlbumArtProps> = ({
       {/* Fallback indicator - subtle dot */}
       {isFallback && !showPopup && (
         <div
-          className="absolute bottom-1 right-1 w-2 h-2 bg-amber-500 rounded-full shadow-lg animate-pulse"
+          className="absolute bottom-1 right-1 w-2 h-2 bg-amber-500 rounded-full shadow-lg"
           title="Cover found online - click to save"
         />
       )}

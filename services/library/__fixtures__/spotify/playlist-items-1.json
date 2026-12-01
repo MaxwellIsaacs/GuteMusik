@@ -1,0 +1,36 @@
+{
+  "href": "https://api.spotify.com/v1/playlists/37i9dQZF1DXcBWIGoYBM5M/items?offset=0&limit=50",
+  "limit": 50,
+  "offset": 0,
+  "total": 5,
+  "next": "https://api.spotify.com/v1/playlists/37i9dQZF1DXcBWIGoYBM5M/items?offset=50&limit=50",
+  "items": [
+    {
+      "added_at": "2026-05-01T00:00:00Z",
+      "is_local": false,
+      "item": {
+        "id": "4uLU6hMCjMI75M1A2tKUQC",
+        "uri": "spotify:track:4uLU6hMCjMI75M1A2tKUQC",
+        "type": "track",
+        "name": "Never Gonna Give You Up",
+        "duration_ms": 213573,
+        "artists": [{ "id": "0gxyHStUsqpMadRV0Di1Qt", "name": "Rick Astley" }],
+        "album": { "id": "6N9PS4QXF1D0OWPk0Sxtb4", "name": "Whenever You Need Somebody", "images": [] }
+      }
+    },
+    {
+      "added_at": "2026-05-02T00:00:00Z",
+      "is_local": true,
+      "item": {
+        "id": null,
+        "uri": "spotify:local:Me:Demo:Home+Recording:180",
+        "type": "track",
+        "name": "Home Recording",
+        "duration_ms": 180000,
+        "artists": [{ "id": null, "name": "Me" }],
+        "album": { "id": null, "name": "Demo", "images": [] }
+      }
+    },
+    null
+  ]
+}

@@ -3,16 +3,19 @@ name = "app"
 version = "0.1.0"
 description = "A Tauri App"
 authors = ["you"]
-license = ""
+license = "GPL-3.0-or-later"
 repository = ""
 edition = "2021"
-rust-version = "1.77.2"
+rust-version = "1.80"
 
 # See more keys and their definitions at https://doc.rust-lang.org/cargo/reference/manifest.html
 
 [features]
 default = ["plugins"]
 plugins = ["dep:id3", "dep:urlencoding", "dep:portable-pty"]
+# Perf harness only (never in a shipped build): webview devtools (so
+# WEBKIT_INSPECTOR_HTTP_SERVER works) and the GUTEMUSIK_AUTOPLAY startup hook.
+dev-hooks = ["tauri/devtools"]
 
 [lib]
 name = "app_lib"
@@ -21,6 +24,24 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [build-dependencies]
 tauri-build = { version = "2.5.4", features = [] }
 
+[profile.release]
+# Desktop app: size + speed over compile time. LTO/codegen-units=1 shrink the
+# librespot+tauri binary and speed hot loops (merge/normalize/decode).
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = true
+# unwind, not abort: a panic in a librespot task must not take the player down.
+panic = "unwind"
+
+# Iteration profile for perf work: release codegen without the 5 min fat-LTO
+# link. Final numbers are always taken on `release`.
+[profile.release-dev]
+inherits = "release"
+lto = false
+codegen-units = 16
+strip = false
+
 [dependencies]
 serde_json = "1.0"
 serde = { version = "1.0", features = ["derive"] }
@@ -28,17 +49,26 @@ log = "0.4"
 tauri = { version = "2.10.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
+tauri-plugin-store = "2"
 
 # Shared audio engine
-erggoed-audio-engine = { path = "../../shared/erggoed-audio-engine" }
+erggoed-audio-engine = { path = "crates/erggoed-audio-engine" }
 
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "process"] }
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 thiserror = "1.0"
+regex = "1"
+unicode-normalization = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+url = "2"
 
 dirs = "6"
+
+# Desktop "now playing": MPRIS + freedesktop notifications (pure-Rust D-Bus)
+souvlaki = { version = "0.8", default-features = false, features = ["use_zbus"] }
+notify-rust = "4"
 
 # Downloader plugin (optional)
 id3 = { version = "1.14", optional = true }
@@ -46,3 +76,6 @@ urlencoding = { version = "2.1", optional = true }
 
 # Terminal plugin (optional)
 portable-pty = { version = "0.8", optional = true }
+librespot-core = "0.8"
+librespot-playback = "0.8"
+librespot-oauth = "0.8"

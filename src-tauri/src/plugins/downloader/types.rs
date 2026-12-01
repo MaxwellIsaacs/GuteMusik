@@ -76,6 +76,28 @@ pub struct YtSearchResult {
     pub channel: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadStatus {
+    Pending,
+    Downloading,
+    Complete,
+    Error,
+    Cancelled,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum TrackStatus {
+    Searching,
+    Downloading,
+    Tagging,
+    Done,
+    Error,
+    FetchingCover,
+    FetchingTracklist,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadProgress {
     pub album_index: usize,
@@ -85,7 +107,7 @@ pub struct DownloadProgress {
     pub track_index: usize,
     pub total_tracks: usize,
     pub track_name: String,
-    pub status: String,
+    pub status: TrackStatus,
     pub error: Option<String>,
 }
 
@@ -99,14 +121,14 @@ pub struct DownloadState {
 pub struct ActiveTrack {
     pub track_index: usize,
     pub track_name: String,
-    pub status: String,
+    pub status: TrackStatus,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlbumDownloadState {
     pub artist: String,
     pub album: String,
-    pub status: String,
+    pub status: DownloadStatus,
     pub completed_tracks: usize,
     pub total_tracks: usize,
     pub error: Option<String>,

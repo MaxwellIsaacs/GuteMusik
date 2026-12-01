@@ -16,7 +16,7 @@ const localStorageMock = vi.hoisted(() => {
   return mock;
 });
 
-const STORAGE_KEY = 'lumina-server-config';
+const LEGACY_STORAGE_KEY = 'lumina-server-config';
 
 interface ServerConfig {
   url: string;
@@ -46,49 +46,85 @@ function createMockApi(): MockApi {
   };
 }
 
+// Mock credential store
+function createMockStore() {
+  let stored: ServerConfig | null = null;
+  return {
+    save: vi.fn(async (creds: ServerConfig) => { stored = creds; }),
+    load: vi.fn(async () => stored),
+    clear: vi.fn(async () => { stored = null; }),
+    getStored: () => stored,
+  };
+}
+
 describe('ServerContext logic', () => {
   beforeEach(() => {
     vi.clearAllMocks();
     localStorageMock.getItem.mockReturnValue(null);
   });
 
-  // 1. test_connect_saves_config
-  it('should save config to localStorage on connect', async () => {
+  // 1. test_connect_saves_to_secure_store
+  it('should save config to secure store on connect', async () => {
     const config: ServerConfig = { url: 'https://music.example.com', username: 'user', password: 'pass' };
     const mockApi = createMockApi();
+    const store = createMockStore();
 
     // Simulate connect logic from ServerContext
     const success = await mockApi.ping();
     if (success) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(config));
+      await store.save(config);
     }
 
-    expect(localStorageMock.setItem).toHaveBeenCalledWith(
-      STORAGE_KEY,
-      JSON.stringify(config),
-    );
+    expect(store.save).toHaveBeenCalledWith(config);
+    expect(store.getStored()).toEqual(config);
   });
 
-  // 2. test_disconnect_clears_config
-  it('should remove config from localStorage on disconnect', () => {
+  // 2. test_disconnect_clears_store_and_legacy
+  it('should clear secure store and legacy localStorage on disconnect', async () => {
+    const store = createMockStore();
+
     // Simulate disconnect logic
-    localStorage.removeItem(STORAGE_KEY);
-    expect(localStorageMock.removeItem).toHaveBeenCalledWith(STORAGE_KEY);
+    await store.clear();
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
+
+    expect(store.clear).toHaveBeenCalled();
+    expect(localStorageMock.removeItem).toHaveBeenCalledWith(LEGACY_STORAGE_KEY);
   });
 
-  // 3. test_auto_reconnect
-  it('should read config from localStorage for auto-reconnect on mount', () => {
+  // 3. test_auto_reconnect_from_secure_store
+  it('should read config from secure store for auto-reconnect', async () => {
     const savedConfig: ServerConfig = { url: 'https://music.example.com', username: 'user', password: 'pass' };
+    const store = createMockStore();
+    await store.save(savedConfig);
+
+    // Simulate the auto-connect logic
+    const creds = await store.load();
+    expect(creds).not.toBeNull();
+    expect(creds!.url).toBe('https://music.example.com');
+    expect(creds!.username).toBe('user');
+    expect(creds!.password).toBe('pass');
+  });
+
+  // 3b. test_legacy_migration
+  it('should migrate from legacy localStorage to secure store', async () => {
+    const savedConfig: ServerConfig = { url: 'https://music.example.com', username: 'user', password: 'pass' };
+    const store = createMockStore();
+
+    // No secure store config
+    expect(await store.load()).toBeNull();
+
+    // Legacy localStorage has config
     localStorageMock.getItem.mockReturnValue(JSON.stringify(savedConfig));
+    const legacy = localStorage.getItem(LEGACY_STORAGE_KEY);
+    expect(legacy).not.toBeNull();
 
-    // Simulate the useEffect auto-connect logic
-    const raw = localStorage.getItem(STORAGE_KEY);
-    expect(raw).not.toBeNull();
+    const config: ServerConfig = JSON.parse(legacy!);
+    // Migrate to secure store
+    await store.save(config);
+    localStorage.removeItem(LEGACY_STORAGE_KEY);
 
-    const config: ServerConfig = JSON.parse(raw!);
-    expect(config.url).toBe('https://music.example.com');
-    expect(config.username).toBe('user');
-    expect(config.password).toBe('pass');
+    expect(store.save).toHaveBeenCalledWith(config);
+    expect(localStorageMock.removeItem).toHaveBeenCalledWith(LEGACY_STORAGE_KEY);
   });
 
   // 4. test_refresh_albums
@@ -114,7 +150,6 @@ describe('ServerContext logic', () => {
   // 6. test_search_debounce — empty query returns empty results
   it('should return empty results for empty search query', async () => {
     const query = '';
-    // Simulate search logic: if (!query.trim()), return empty results
     let searchResults = { songs: [] as any[], albums: [] as any[], artists: [] as any[] };
 
     if (!query.trim()) {

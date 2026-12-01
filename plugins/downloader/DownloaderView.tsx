@@ -1,6 +1,7 @@
 import React, { useState, useCallback, useRef, useEffect } from 'react';
 import { usePluginAPI } from '../../context/PluginContext';
 import { DownloadQueue } from './DownloadQueue';
+import { loadCredentials } from '../../services/credentialStore';
 
 interface MbArtist {
   id: string;
@@ -208,8 +209,8 @@ export const DownloaderView: React.FC = () => {
   const [justSubmitted, setJustSubmitted] = useState(false);
 
   // ── Debounce refs ──
-  const searchDebounceRef = useRef<ReturnType<typeof setTimeout>>();
-  const songDebounceRef = useRef<ReturnType<typeof setTimeout>>();
+  const searchDebounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const songDebounceRef = useRef<ReturnType<typeof setTimeout>>(undefined);
 
   // ── Search for artists ─────────────────────────────────────────────────
   const handleSearch = useCallback(async (query?: string) => {
@@ -557,10 +558,9 @@ export const DownloaderView: React.FC = () => {
   const handleAllComplete = useCallback(async () => {
     if (serverState.isConnected && serverState.serverUrl) {
       try {
-        const savedConfig = localStorage.getItem('lumina-server-config');
-        if (savedConfig) {
-          const { url, username, password } = JSON.parse(savedConfig);
-          await invoke('downloader_trigger_scan', { serverUrl: url, username, password });
+        const creds = await loadCredentials();
+        if (creds) {
+          await invoke('downloader_trigger_scan', { serverUrl: creds.url, username: creds.username, password: creds.password });
           onToast('Navidrome rescan triggered');
           setTimeout(() => {
             refreshAlbums();

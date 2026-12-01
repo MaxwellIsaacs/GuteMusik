@@ -1,19 +1,30 @@
-import React, { useState, useEffect, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useRef, useCallback, useMemo } from 'react';
 import { X, MagnifyingGlass, CircleNotch, Check, Plus, MusicNotesPlus, Disc, Waveform } from '@phosphor-icons/react';
 import { PLACEHOLDER_COVER } from '../utils/placeholders';
 import { useServer } from '../context/ServerContext';
+import { useLibrary } from '../context/LibraryContext';
 import { Track, Album, Playlist } from '../types';
+import { librarySearchRemote } from '../services/library/rustLibrary';
+import { SourceDot } from '../components/SourceDot';
 
 interface AddMusicWizardProps {
   playlist: Playlist;
   onClose: () => void;
   onToast: (msg: string) => void;
+  /** Adds tracks to `playlist` (Navidrome or GuteMusik store); rejects on failure. */
+  onAdd: (tracks: Track[]) => Promise<void>;
 }
 
 type BrowseMode = 'search' | 'albums' | 'favorites';
 
-export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClose, onToast }) => {
-  const { api, albums, starredTracks, addToPlaylist } = useServer();
+export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClose, onToast, onAdd }) => {
+  const { api } = useServer();
+  const library = useLibrary();
+  const { hasNavidrome, hasSpotify } = library;
+  // GuteMusik playlists take both sources; Navidrome playlists only Navidrome tracks.
+  const mixed = !!playlist.local;
+  const albums = useMemo(() => (mixed ? library.albums : library.albums.filter(a => a.source !== 'spotify')), [library.albums, mixed]);
+  const starredTracks = useMemo(() => (mixed ? library.starredTracks : library.starredTracks.filter(t => t.source !== 'spotify')), [library.starredTracks, mixed]);
 
   const [browseMode, setBrowseMode] = useState<BrowseMode>('search');
   const [searchInput, setSearchInput] = useState('');
@@ -42,10 +53,15 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
     }
     setIsSearching(true);
     searchTimeoutRef.current = window.setTimeout(async () => {
-      if (!api) return;
       try {
-        const results = await api.search(searchInput);
-        setSearchResults(results.songs);
+        if (mixed) {
+          const r = await librarySearchRemote({ navidrome: hasNavidrome, spotify: hasSpotify }, searchInput);
+          setSearchResults(r.songs);
+        } else {
+          if (!api) { setSearchResults([]); return; }
+          const results = await api.search(searchInput);
+          setSearchResults(results.songs);
+        }
       } catch {
         setSearchResults([]);
       } finally {
@@ -53,14 +69,14 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
       }
     }, 300);
     return () => { if (searchTimeoutRef.current) clearTimeout(searchTimeoutRef.current); };
-  }, [searchInput, api]);
+  }, [searchInput, api, mixed, hasNavidrome, hasSpotify]);
 
+  const { getAlbum } = library;
   const handleLoadAlbum = useCallback(async (album: Album) => {
-    if (!api) return;
     setSelectedAlbum(album);
     setIsLoadingAlbum(true);
     try {
-      const data = await api.getAlbum(album.id);
+      const data = await getAlbum(album.id);
       setAlbumTracks(data.tracks);
     } catch {
       setAlbumTracks([]);
@@ -68,13 +84,13 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
     } finally {
       setIsLoadingAlbum(false);
     }
-  }, [api, onToast]);
+  }, [getAlbum, onToast]);
 
   const handleAddTrack = useCallback(async (track: Track) => {
     if (addedIds.has(track.id) || addingId === track.id) return;
     setAddingId(track.id);
     try {
-      await addToPlaylist(playlist.id, [track.id]);
+      await onAdd([track]);
       setAddedIds(prev => new Set(prev).add(track.id));
       onToast(`Added "${track.title}"`);
     } catch {
@@ -82,14 +98,14 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
     } finally {
       setAddingId(null);
     }
-  }, [addToPlaylist, playlist.id, addedIds, addingId, onToast]);
+  }, [onAdd, addedIds, addingId, onToast]);
 
   const handleAddAll = useCallback(async (tracks: Track[]) => {
     const toAdd = tracks.filter(t => !addedIds.has(t.id));
     if (toAdd.length === 0) return;
     setAddingId('__all__');
     try {
-      await addToPlaylist(playlist.id, toAdd.map(t => t.id));
+      await onAdd(toAdd);
       setAddedIds(prev => {
         const next = new Set(prev);
         toAdd.forEach(t => next.add(t.id));
@@ -101,7 +117,7 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
     } finally {
       setAddingId(null);
     }
-  }, [addToPlaylist, playlist.id, addedIds, onToast]);
+  }, [onAdd, addedIds, onToast]);
 
   const renderTrackRow = (track: Track, i: number) => {
     const isAdded = addedIds.has(track.id);
@@ -128,7 +144,7 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
         {/* Info */}
         <div className="flex-1 min-w-0">
           <p className="text-sm text-white truncate">{track.title}</p>
-          <p className="text-xs text-white/35 truncate">{track.artist}</p>
+          <p className="text-xs text-white/35 truncate">{mixed && <SourceDot source={track.source} className="mr-1.5 align-middle" />}{track.artist}</p>
         </div>
 
         {/* Album name */}
@@ -142,7 +158,7 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
           {isAdding ? (
             <CircleNotch size={16} weight="light" className="text-white/40 animate-spin" />
           ) : isAdded ? (
-            <Check size={16} weight="bold" className="text-emerald-500" />
+            <Check size={16} weight="bold" className="text-purple-300" />
           ) : (
             <Plus size={16} weight="light" className="text-white/30 group-hover:text-white transition-colors" />
           )}
@@ -153,7 +169,7 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
 
   return (
     <div
-      className="absolute inset-0 z-[100] flex flex-col bg-black/90 backdrop-blur-2xl"
+      className="absolute inset-0 z-[100] flex flex-col bg-[#050505]/[0.97]"
       onClick={(e) => e.stopPropagation()}
     >
       {/* Header */}
@@ -172,7 +188,7 @@ export const AddMusicWizard: React.FC<AddMusicWizardProps> = ({ playlist, onClos
             <h1 className="text-xl font-medium text-white tracking-tight">{playlist.title}</h1>
           </div>
           {addedIds.size > 0 && (
-            <span className="ml-4 px-3 py-1 rounded-full bg-emerald-500/20 text-emerald-400 text-xs font-bold">
+            <span className="ml-4 px-3 py-1 rounded-full bg-purple-500/15 text-purple-300 text-xs font-bold">
               {addedIds.size} added
             </span>
           )}

@@ -1,0 +1,13 @@
+{
+  "artists": {
+    "href": "https://api.spotify.com/v1/me/following?type=artist&after=0gxyHStUsqpMadRV0Di1Qt&limit=50",
+    "limit": 50,
+    "total": 2,
+    "cursors": { "after": null },
+    "next": null,
+    "items": [
+      { "id": "3noImageArtist00000000", "uri": "spotify:artist:3noImageArtist00000000", "type": "artist", "name": "Faceless", "images": [] },
+      null
+    ]
+  }
+}

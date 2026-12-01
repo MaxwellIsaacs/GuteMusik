@@ -2,11 +2,29 @@ use super::types::{MbAlbum, MbArtist};
 
 const MB_USER_AGENT: &str = "GuteMusik/1.0 (https://github.com/gutemusik)";
 
+fn async_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .user_agent(MB_USER_AGENT)
+            .build()
+            .expect("Failed to build async HTTP client")
+    })
+}
+
+fn blocking_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::blocking::Client::builder()
+            .user_agent(MB_USER_AGENT)
+            .build()
+            .expect("Failed to build blocking HTTP client")
+    })
+}
+
 async fn mb_get_async(url: &str) -> Result<serde_json::Value, String> {
-    let client = reqwest::Client::new();
-    let resp = client
+    let resp = async_client()
         .get(url)
-        .header("User-Agent", MB_USER_AGENT)
         .send()
         .await
         .map_err(|e| format!("MusicBrainz request failed: {e}"))?;
@@ -19,10 +37,8 @@ async fn mb_get_async(url: &str) -> Result<serde_json::Value, String> {
 
 /// Blocking variant for use from worker threads.
 pub fn mb_get(url: &str) -> Result<serde_json::Value, String> {
-    let client = reqwest::blocking::Client::new();
-    let resp = client
+    let resp = blocking_client()
         .get(url)
-        .header("User-Agent", MB_USER_AGENT)
         .send()
         .map_err(|e| format!("MusicBrainz request failed: {e}"))?;
     let body = resp
@@ -160,6 +176,37 @@ pub async fn get_artist_wikipedia_url(artist_id: &str) -> Option<String> {
     None
 }
 
+pub async fn fetch_tracklist_async(artist: &str, album: &str) -> Result<Vec<String>, String> {
+    let query_str = format!("release:{album} AND artist:{artist}");
+    let encoded = urlencoding::encode(&query_str);
+    let url = format!(
+        "https://musicbrainz.org/ws/2/release/?query={encoded}&fmt=json&limit=1"
+    );
+    let data = mb_get_async(&url).await?;
+
+    let release_id = data["releases"]
+        .as_array()
+        .and_then(|r| r.first())
+        .and_then(|r| r["id"].as_str())
+        .ok_or("No release found on MusicBrainz")?
+        .to_string();
+
+    tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+
+    let url2 = format!(
+        "https://musicbrainz.org/ws/2/release/{release_id}?inc=recordings&fmt=json"
+    );
+    let data2 = mb_get_async(&url2).await?;
+
+    let tracks = parse_tracklist(&data2);
+
+    if tracks.is_empty() {
+        return Err("No tracks found on MusicBrainz".into());
+    }
+
+    Ok(tracks)
+}
+
 pub fn fetch_tracklist(artist: &str, album: &str) -> Result<Vec<String>, String> {
     let query_str = format!("release:{album} AND artist:{artist}");
     let encoded = urlencoding::encode(&query_str);
@@ -293,14 +340,20 @@ pub fn fetch_cover(artist: &str, album: &str) -> Option<Vec<u8>> {
         .as_str()?;
 
     let cover_url = format!("https://coverartarchive.org/release-group/{rg_id}/front-500");
-    let client = reqwest::blocking::Client::builder()
-        .redirect(reqwest::redirect::Policy::limited(5))
-        .build()
-        .ok()?;
 
-    let resp = client
+    fn cover_client() -> &'static reqwest::blocking::Client {
+        static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+        CLIENT.get_or_init(|| {
+            reqwest::blocking::Client::builder()
+                .user_agent(MB_USER_AGENT)
+                .redirect(reqwest::redirect::Policy::limited(5))
+                .build()
+                .expect("Failed to build cover art HTTP client")
+        })
+    }
+
+    let resp = cover_client()
         .get(&cover_url)
-        .header("User-Agent", MB_USER_AGENT)
         .send()
         .ok()?;
 

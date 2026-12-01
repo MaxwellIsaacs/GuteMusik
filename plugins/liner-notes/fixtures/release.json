@@ -1,0 +1,21 @@
+{
+  "id": "rel-uk",
+  "title": "Low Tide Hymns",
+  "status": "Official",
+  "date": "2009-10-12",
+  "country": "GB",
+  "barcode": "5099930000000",
+  "artist-credit": [{ "name": "The Paper Lanterns", "joinphrase": "", "artist": { "id": "art-lanterns", "name": "The Paper Lanterns" } }],
+  "label-info": [
+    { "catalog-number": "LANT 004", "label": { "id": "lab-1", "name": "Northlight Records" } },
+    { "catalog-number": "LANT 004", "label": { "id": "lab-1", "name": "Northlight Records" } }
+  ],
+  "media": [{ "format": "CD", "track-count": 11 }],
+  "release-group": { "id": "rg-lowtide", "title": "Low Tide Hymns", "primary-type": "Album", "secondary-types": [], "first-release-date": "2009-10-12" },
+  "relations": [
+    { "type": "producer", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a3", "name": "Nadia Holm" } },
+    { "type": "mastering", "target-type": "artist", "direction": "backward", "attributes": [], "artist": { "id": "a8", "name": "Bo Strand" } },
+    { "type": "instrument", "target-type": "artist", "direction": "backward", "attributes": ["drums (drum set)"], "artist": { "id": "a9", "name": "Kit Player" } },
+    { "type": "discogs", "target-type": "url", "direction": "forward", "attributes": [], "url": { "resource": "https://www.discogs.com/release/1" } }
+  ]
+}

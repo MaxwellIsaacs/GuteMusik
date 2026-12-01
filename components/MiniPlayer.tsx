@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef, useCallback } from 'react';
 import { X, CaretUp } from '@phosphor-icons/react';
 import { ChromeIcon } from './ChromeIcon';
 import { useAlbumCover } from '../hooks/useAlbumCover';
-import { formatTime } from '@erggoed/ui';
+import { formatTime } from '../utils/formatTime';
 import { fetchLyrics, findActiveLyricIndex, SyncedLyric } from '../services/lyrics';
 import { Track } from '../types';
 import { getCurrentWindow } from '@tauri-apps/api/window';
@@ -81,7 +81,7 @@ export const MiniPlayer: React.FC = () => {
   }, []);
 
   // Fetch lyrics when track changes
-  const prevTrackIdRef = useRef<string | undefined>();
+  const prevTrackIdRef = useRef<string | undefined>(undefined);
   useEffect(() => {
     if (!showLyrics) return;
     if (currentTrack?.id === prevTrackIdRef.current) return;
@@ -214,7 +214,7 @@ export const MiniPlayer: React.FC = () => {
       {/* Main content */}
       <div className="flex items-start gap-2.5 px-3 pb-3 pt-1 flex-shrink-0">
         {/* Album Art */}
-        <div className={`w-12 h-12 bg-neutral-900 rounded-lg overflow-hidden flex-shrink-0 border border-white/10 mt-0.5 ${isPlaying ? 'animate-pulse' : ''}`}>
+        <div className="w-12 h-12 bg-neutral-900 rounded-lg overflow-hidden flex-shrink-0 border border-white/10 mt-0.5">
           <img src={albumArt} className="w-full h-full object-cover" alt="" draggable={false} />
         </div>
 
@@ -233,7 +233,7 @@ export const MiniPlayer: React.FC = () => {
               className="flex-1 h-1 bg-white/10 rounded-full cursor-pointer group relative overflow-hidden"
               onMouseDown={handleProgressMouseDown}
             >
-              <div className="absolute inset-y-0 left-0 bg-white/60 rounded-full group-hover:bg-white transition-colors" style={{ width: `${progress}%` }} />
+              <div className="absolute inset-y-0 left-0 w-full origin-left bg-white/60 rounded-full group-hover:bg-white transition-colors will-change-transform" style={{ transform: `scaleX(${progress / 100})` }} />
             </div>
             <span className="text-[10px] text-white/30 font-mono tabular-nums w-8 text-right">{formatTime(duration)}</span>
           </div>
