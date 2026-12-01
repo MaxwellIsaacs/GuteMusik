@@ -78,13 +78,11 @@ npm run tauri:build
 
 ### Arch Linux (AUR)
 
-```bash
-yay -S gutemusik        # build from the release tag
-yay -S gutemusik-bin    # prebuilt release .deb
-yay -S gutemusik-git    # latest alpha branch
-```
+Not on the AUR yet. Until then, build a package from the PKGBUILDs in [packaging/aur](packaging/aur):
 
-PKGBUILDs live in [packaging/aur](packaging/aur).
+```bash
+cd packaging/aur/gutemusik-bin && makepkg -si   # repackages the release .deb
+```
 
 ## Setup
 
