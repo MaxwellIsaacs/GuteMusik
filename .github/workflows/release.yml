@@ -131,6 +131,7 @@ jobs:
       # Fails if Cargo.lock is stale; the build then uses it as is (vergen 9.0.6).
       - name: Check Cargo.lock
         working-directory: src-tauri
+        shell: bash  # /dev/null does not exist in the Windows default (pwsh)
         run: cargo metadata --locked --format-version 1 > /dev/null
 
       # beforeBuildCommand (npm run build) builds the frontend. Default cargo
