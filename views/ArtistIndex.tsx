@@ -100,21 +100,20 @@ const ArtistTile = memo<TileProps>(({ artist, width, onOpen, onPlay, onContextMe
             onContextMenu={onContextMenu ? (e) => onContextMenu(e, artist, 'Artist') : undefined}
         >
             <ArtistPortrait artist={artist} />
-            <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
-            <div className="absolute inset-0 flex flex-col justify-end p-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-                <div className="transform translate-y-2 group-hover:translate-y-0 transition-transform duration-200">
-                    <h3 className="font-semibold text-white leading-tight line-clamp-2 text-sm">{artist.name}</h3>
-                    <p className="text-white/60 text-[10px] truncate mt-0.5 flex items-center gap-1.5">
-                        <SourceDot source={artist.source} alternates={artist.alternates} className="shrink-0" />
-                        {albums && <span className="font-mono">{albums}</span>}
-                    </p>
-                </div>
+            {/* No transitions on the overlay: see AlbumCard in LibraryView. */}
+            <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 via-45% to-transparent opacity-0 group-hover:opacity-100" />
+            <div className="absolute inset-0 flex flex-col justify-end p-3 opacity-0 group-hover:opacity-100">
+                <h3 className="font-semibold text-white leading-tight line-clamp-2 text-sm">{artist.name}</h3>
+                <p className="text-white/70 text-[11px] truncate mt-1 flex items-center gap-1.5">
+                    <SourceDot source={artist.source} alternates={artist.alternates} className="shrink-0" />
+                    {albums && <span className="font-mono">{albums}</span>}
+                </p>
             </div>
             {onPlay && (
                 <button
                     onClick={(e) => { e.stopPropagation(); onPlay(artist); }}
                     aria-label={`Play ${artist.name}`}
-                    className="absolute top-2 right-2 w-8 h-8 flex items-center justify-center opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity duration-200"
+                    className="absolute top-2 right-2 w-8 h-8 flex items-center justify-center rounded-full bg-black/65 hover:bg-black/85 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
                 >
                     <ChromeIcon name="play" size={12} />
                 </button>

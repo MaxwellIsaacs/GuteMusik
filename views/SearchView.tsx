@@ -173,10 +173,10 @@ export const SearchView: React.FC<SearchViewProps> = ({
                         (e.target as HTMLImageElement).src = PLACEHOLDER_COVER;
                       }}
                     />
-                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity" />
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100" />
                     <button
                       onClick={(e) => { e.stopPropagation(); onNavigateToAlbum(album.id); }}
-                      className="absolute bottom-3 right-3 w-10 h-10 bg-white text-black rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity shadow-lg"
+                      className="absolute bottom-3 right-3 w-10 h-10 bg-white text-black rounded-full flex items-center justify-center opacity-0 group-hover:opacity-100 shadow-lg"
                     >
                       <ChromeIcon name="play" size={16} />
                     </button>

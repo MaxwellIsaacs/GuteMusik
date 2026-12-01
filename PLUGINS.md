@@ -111,6 +111,25 @@ list tells the user what the plugin touches. This is a courtesy, not a sandbox:
 imported code runs in the app's page and could reach `window.GuteMusik.invoke`
 directly. Only install plugins you trust.
 
+What that means in practice. An imported plugin has the same reach as the app's
+own page: it can read your library, play and queue music, call any command the
+app registers (including Spotify Web API calls on your account and the
+downloader), read your saved server settings and use the network. What it
+cannot do is start programs on your machine, because the app registers no
+command that does:
+
+- The terminal plugin's PTY is behind the `terminal` Cargo feature, off by
+  default and never in a release build.
+- The track-change command is stored and run by Rust. Setting a new one opens a
+  native dialog that shows the command in full, and the webview has no access
+  to that dialog, so a plugin can ask but cannot approve.
+- The downloader passes its arguments to yt-dlp as an argument list (no shell)
+  and only ever writes `NN-title.mp3` files inside `Artist/Album` folders.
+
+A real sandbox (imported plugins in an isolated frame, talking to the app only
+through the permissioned API) is planned. Until then, treat a plugin like a
+browser extension with access to this app.
+
 ## Environment and limits
 
 - **Styling**: Tailwind classes, but only ones present in the app's CSS. Classes

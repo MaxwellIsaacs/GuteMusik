@@ -1,6 +1,7 @@
 {
   "$schema": "../node_modules/@tauri-apps/cli/config.schema.json",
   "productName": "GuteMusik",
+  "mainBinaryName": "gutemusik",
   "version": "0.1.0-alpha",
   "identifier": "app.gutemusik.player",
   "build": {
@@ -48,7 +49,19 @@
       },
       "minimumSystemVersion": "10.15"
     },
+    "linux": {
+      "deb": {
+        "depends": ["libasound2", "libssl3"],
+        "section": "sound"
+      },
+      "rpm": {
+        "depends": ["alsa-lib", "openssl-libs"]
+      }
+    },
     "category": "public.app-category.music",
+    "publisher": "Max Isaacs",
+    "homepage": "https://github.com/MaxwellIsaacs/GuteMusik",
+    "license": "GPL-3.0-or-later",
     "shortDescription": "A beautiful music player for your library",
     "longDescription": "GuteMusik is a sleek, modern music player that connects to your Navidrome or Subsonic server."
   },

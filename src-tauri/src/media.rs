@@ -32,8 +32,22 @@ pub struct NowPlaying {
     pub source: String,
     /// Send a desktop notification for this change.
     pub notify: bool,
-    /// Optional shell command, run with GUTEMUSIK_* env vars.
-    pub hook: Option<String>,
+}
+
+/// File (in the app data dir) holding the user's track-change command. Only
+/// Rust writes it, after a native confirmation: anything in the webview,
+/// imported plugins included, can call commands, so the command never comes
+/// from there with a track.
+const HOOK_FILE: &str = "now_playing_hook";
+
+fn hook_path(app: &AppHandle) -> Option<PathBuf> {
+    app.path().app_data_dir().ok().map(|d| d.join(HOOK_FILE))
+}
+
+fn read_hook(app: &AppHandle) -> Option<String> {
+    let cmd = std::fs::read_to_string(hook_path(app)?).ok()?;
+    let cmd = cmd.trim();
+    (!cmd.is_empty()).then(|| cmd.to_string())
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -67,6 +81,52 @@ impl MediaState {
 #[tauri::command]
 pub fn media_now_playing(state: tauri::State<'_, MediaState>, info: NowPlaying) {
     let _ = state.tx.send(Msg::NowPlaying(info));
+}
+
+/// The saved track-change command ("" = none).
+#[tauri::command]
+pub fn media_get_hook(app: AppHandle) -> String {
+    read_hook(&app).unwrap_or_default()
+}
+
+/// Save the track-change command ("" clears it, no prompt). A new command is
+/// only written after the user allows it in a native dialog showing it in
+/// full. Returns whether it is now saved.
+#[tauri::command]
+pub async fn media_set_hook(app: AppHandle, cmd: String) -> Result<bool, String> {
+    use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
+    let cmd = cmd.trim().to_string();
+    let path = hook_path(&app).ok_or("no app data directory")?;
+    if read_hook(&app).as_deref().unwrap_or("") == cmd {
+        return Ok(true);
+    }
+    if cmd.is_empty() {
+        let _ = std::fs::remove_file(&path);
+        return Ok(true);
+    }
+    let message = format!(
+        "GuteMusik will run this with sh -c on every track change:\n\n{cmd}\n\nOnly allow a command you wrote yourself."
+    );
+    let dialog_app = app.clone();
+    let allowed = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app
+            .dialog()
+            .message(message)
+            .title("Allow track-change command?")
+            .kind(MessageDialogKind::Warning)
+            .buttons(MessageDialogButtons::OkCancelCustom("Allow".into(), "Cancel".into()))
+            .blocking_show()
+    })
+    .await
+    .map_err(|e| e.to_string())?;
+    if !allowed {
+        return Ok(false);
+    }
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(&path, &cmd).map_err(|e| e.to_string())?;
+    Ok(true)
 }
 
 #[tauri::command]
@@ -115,8 +175,8 @@ fn run(app: AppHandle, rx: Receiver<Msg>) {
                 if np.notify {
                     last_notification = notify(&np, cover.as_deref(), last_notification);
                 }
-                if let Some(cmd) = np.hook.as_deref().filter(|s| !s.trim().is_empty()) {
-                    run_hook(cmd, &np, cover.as_deref());
+                if let Some(cmd) = read_hook(&app) {
+                    run_hook(&cmd, &np, cover.as_deref());
                 }
             }
             Msg::Playback { playing, position_secs } => {

@@ -451,14 +451,16 @@ fn ensure_worker(app: &AppHandle, inner: &Arc<DownloaderStateInner>) {
 // ────────────────────────────────────────────────────────────────────────────
 
 fn sanitize_filename(name: &str) -> String {
-    name.chars()
+    let s = name.chars()
         .map(|c| match c {
             '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' => '-',
             _ => c,
         })
         .collect::<String>()
         .trim()
-        .to_string()
+        .to_string();
+    // "." and ".." would point at the folder itself or its parent.
+    if s.is_empty() || s.chars().all(|c| c == '.') { "_".to_string() } else { s }
 }
 
 fn emit_track_progress(

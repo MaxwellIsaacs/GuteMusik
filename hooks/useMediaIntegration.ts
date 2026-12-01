@@ -32,7 +32,7 @@ export function useMediaIntegration(track: Track | null, isPlaying: boolean, con
   const controlsRef = useRef(controls);
   controlsRef.current = controls;
 
-  // Track change: metadata (+ notification, + hook).
+  // Track change: metadata (+ notification; Rust runs the user's hook itself).
   const lastId = useRef<string | null>(null);
   useEffect(() => {
     if (!track) {
@@ -52,7 +52,6 @@ export function useMediaIntegration(track: Track | null, isPlaying: boolean, con
         durationSecs: durationSecs(track.duration),
         source: track.id.startsWith('spotify:') ? 'spotify' : 'navidrome',
         notify: shouldNotify(settings.notify, isWindowHidden()),
-        hook: settings.hook.trim() || null,
       },
     }).catch(() => {});
   }, [track]);

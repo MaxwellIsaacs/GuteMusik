@@ -1,0 +1,56 @@
+# Maintainer: Maxwell Isaacs <max at maxisaacs dot com>
+
+pkgname=gutemusik-git
+pkgver=r0.0000000
+pkgrel=1
+pkgdesc='Music player for Navidrome/Subsonic and Spotify (Tauri, alpha branch)'
+arch=('x86_64' 'aarch64')
+url='https://github.com/MaxwellIsaacs/GuteMusik'
+license=('GPL-3.0-or-later')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'openssl' 'webkit2gtk-4.1')
+makedepends=('cargo' 'git' 'nodejs' 'npm' 'pkgconf')
+provides=('gutemusik')
+conflicts=('gutemusik')
+# Cargo profile already does fat LTO; makepkg's -flto breaks the C bits (ring).
+options=('!lto')
+source=("$pkgname::git+$url.git#branch=alpha"
+        'gutemusik.desktop')
+sha256sums=('SKIP'
+            '5c7ed469c3df98b240f652f3eed044298d2742ae0316a2b4dfbc77cd79135d4b')
+
+pkgver() {
+  cd "$pkgname"
+  # No tags yet; switch to git describe once releases exist.
+  printf 'r%s.%s' "$(git rev-list --count HEAD)" "$(git rev-parse --short=7 HEAD)"
+}
+
+prepare() {
+  cd "$pkgname"
+  export CARGO_HOME="$srcdir/cargo-home"
+  export RUSTUP_TOOLCHAIN=stable
+  npm ci --cache "$srcdir/npm-cache" --no-audit --no-fund
+  cd src-tauri
+  # --locked: librespot-core 0.8 breaks with vergen 9.1, Cargo.lock pins it.
+  cargo fetch --locked --target "$(rustc -vV | sed -n 's/host: //p')"
+}
+
+build() {
+  cd "$pkgname"
+  export CARGO_HOME="$srcdir/cargo-home"
+  export CARGO_TARGET_DIR=target
+  export RUSTUP_TOOLCHAIN=stable
+  npx vite build
+  cd src-tauri
+  # custom-protocol embeds dist/; without it the binary wants a dev server.
+  cargo build --frozen --release --features tauri/custom-protocol
+}
+
+package() {
+  cd "$pkgname"
+  install -Dm755 src-tauri/target/release/app "$pkgdir/usr/bin/gutemusik"
+  install -Dm644 "$srcdir/gutemusik.desktop" -t "$pkgdir/usr/share/applications"
+  install -Dm644 src-tauri/icons/32x32.png "$pkgdir/usr/share/icons/hicolor/32x32/apps/gutemusik.png"
+  install -Dm644 src-tauri/icons/128x128.png "$pkgdir/usr/share/icons/hicolor/128x128/apps/gutemusik.png"
+  install -Dm644 src-tauri/icons/128x128@2x.png "$pkgdir/usr/share/icons/hicolor/256x256/apps/gutemusik.png"
+  install -Dm644 LICENSE -t "$pkgdir/usr/share/licenses/${pkgname%-git}"
+}

@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { invoke } from '@tauri-apps/api/core';
 import {
   NotifyMode, getNowPlayingSettings, onNowPlayingSettings, setNowPlayingSettings,
 } from '../services/nowPlayingSettings';
@@ -12,9 +13,22 @@ const MODES: { id: NotifyMode; label: string }[] = [
 /** Settings → Now playing: desktop notifications + the track-change hook. */
 export const NowPlayingSettingsSection: React.FC = () => {
   const [settings, setSettings] = useState(getNowPlayingSettings);
-  const [hook, setHook] = useState(settings.hook);
+  // The command itself lives in Rust, which confirms a new one in a native dialog.
+  const [savedHook, setSavedHook] = useState('');
+  const [hook, setHook] = useState('');
+  const [declined, setDeclined] = useState(false);
   useEffect(() => onNowPlayingSettings(setSettings), []);
-  const hookDirty = hook.trim() !== settings.hook.trim();
+  useEffect(() => {
+    invoke<string>('media_get_hook').then(h => { setSavedHook(h); setHook(h); }).catch(() => {});
+  }, []);
+  const hookDirty = hook.trim() !== savedHook;
+  const saveHook = async () => {
+    if (!hookDirty) return;
+    const cmd = hook.trim();
+    const ok = await invoke<boolean>('media_set_hook', { cmd }).catch(() => false);
+    setDeclined(!ok);
+    if (ok) setSavedHook(cmd);
+  };
 
   return (
     <section className="mb-16">
@@ -55,19 +69,22 @@ export const NowPlayingSettingsSection: React.FC = () => {
             <input
               type="text"
               value={hook}
-              onChange={(e) => setHook(e.target.value)}
-              onKeyDown={(e) => e.key === 'Enter' && hookDirty && setNowPlayingSettings({ hook: hook.trim() })}
+              onChange={(e) => { setHook(e.target.value); setDeclined(false); }}
+              onKeyDown={(e) => e.key === 'Enter' && saveHook()}
               placeholder='notify-send "$GUTEMUSIK_TITLE" "$GUTEMUSIK_ARTIST"'
               className="flex-1 bg-white/5 border border-white/10 rounded-xl px-4 py-3 text-white placeholder:text-white/20 focus:outline-none focus:border-white/30 transition-colors font-mono text-sm"
             />
             <button
-              onClick={() => setNowPlayingSettings({ hook: hook.trim() })}
+              onClick={() => { void saveHook(); }}
               disabled={!hookDirty}
               className="px-5 py-3 bg-white/10 border border-white/5 rounded-xl text-sm font-semibold hover:bg-white/20 disabled:opacity-30 disabled:hover:bg-white/10 transition-colors"
             >
               Save
             </button>
           </div>
+          <p className="text-xs text-white/20">
+            {declined ? 'Not saved: the command was not allowed.' : 'Saving asks you to allow the command in a system dialog.'}
+          </p>
         </div>
       </div>
     </section>

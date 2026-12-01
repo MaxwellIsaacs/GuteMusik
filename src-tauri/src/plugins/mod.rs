@@ -7,4 +7,5 @@
 // Then register any #[tauri::command] functions in lib.rs's generate_handler![].
 
 pub mod downloader;
+#[cfg(feature = "terminal")]
 pub mod terminal;

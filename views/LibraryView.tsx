@@ -75,7 +75,9 @@ interface AlbumCardProps {
 // Hover is pure CSS with no z-index flip (that re-layerized the whole grid in
 // WebKit). The cover zoom is `.cover-zoom` (index.css): it grows the box
 // instead of a transform, which WebKitGTK showed un-zoomed until the
-// transition ended. No per-cover layer: that doubled scroll cost.
+// transition ended. The overlay switches without a transition: each card is
+// its own layer, and WebKitGTK drew opacity/transform transitions there only
+// at their end (measured: hidden ~190 ms, then a snap; ~240 ms lag on leave).
 const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNavigate, onNavigateToArtist, onContextMenu }) => {
   const isLarge = item.size === 'xl' || item.size === 'large';
   return (
@@ -94,22 +96,24 @@ const AlbumCard: React.FC<AlbumCardProps> = React.memo(({ item, onPlay, onNaviga
         alt={item.title}
         onError={(e) => { (e.target as HTMLImageElement).src = PLACEHOLDER_COVER; }}
       />
-      <div className="absolute inset-0 bg-gradient-to-t from-black/60 via-transparent to-transparent opacity-0 group-hover:opacity-100 transition-opacity duration-200" />
-      <div className={`absolute bottom-2 left-2 px-1.5 py-0.5 bg-black/60 rounded text-[9px] font-mono text-white/80 ${isLarge ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'} transition-opacity`}>
-        {item.trackCount}
-      </div>
-      <div className="absolute inset-0 flex flex-col justify-end p-3 opacity-0 group-hover:opacity-100 transition-opacity duration-200">
-        <div className="transform translate-y-2 group-hover:translate-y-0 transition-transform duration-200">
-          <h3 className={`font-semibold text-white leading-tight line-clamp-2 ${isLarge ? 'text-lg' : 'text-sm'}`}>{item.title}</h3>
-          <p className="text-white/60 text-[10px] truncate mt-0.5 flex items-center gap-1.5">
-            <SourceDot source={item.source} alternates={item.alternates} className="shrink-0" />
-            <ArtistLink artistName={item.artist} artistId={item.artistId} onNavigate={onNavigateToArtist} />
-          </p>
+      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/25 via-45% to-transparent opacity-0 group-hover:opacity-100" />
+      {isLarge && (
+        <div className="absolute top-2 left-2 px-1.5 py-0.5 bg-black/60 rounded text-[9px] font-mono text-white/80 group-hover:opacity-0">
+          {item.trackCount}
         </div>
+      )}
+      <div className="absolute inset-0 flex flex-col justify-end p-3 opacity-0 group-hover:opacity-100">
+        <h3 className={`font-semibold text-white leading-tight line-clamp-2 ${isLarge ? 'text-lg' : 'text-sm'}`}>{item.title}</h3>
+        <p className="text-white/70 text-[11px] truncate mt-1 flex items-center gap-1.5">
+          <SourceDot source={item.source} alternates={item.alternates} className="shrink-0" />
+          <ArtistLink artistName={item.artist} artistId={item.artistId} onNavigate={onNavigateToArtist} />
+          <span className="text-white/40 font-mono shrink-0">· {item.trackCount}</span>
+        </p>
       </div>
       <button
         onClick={(e) => { e.stopPropagation(); onPlay(item.id); }}
-        className={`absolute top-2 right-2 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200 ${isLarge ? 'w-10 h-10' : 'w-8 h-8'}`}
+        aria-label={`Play ${item.title}`}
+        className={`absolute top-2 right-2 flex items-center justify-center rounded-full bg-black/65 hover:bg-black/85 opacity-0 group-hover:opacity-100 ${isLarge ? 'w-10 h-10' : 'w-8 h-8'}`}
       >
         <ChromeIcon name="play" size={isLarge ? 16 : 12} />
       </button>

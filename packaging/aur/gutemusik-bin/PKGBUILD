@@ -1,0 +1,44 @@
+# Maintainer: Maxwell Isaacs <max at maxisaacs dot com>
+
+pkgname=gutemusik-bin
+# Upstream tags carry a -alpha suffix; pkgver can't hold '-'.
+pkgver=0.1.0alpha
+_ver="${pkgver%alpha}-alpha"
+pkgrel=1
+pkgdesc='Music player for Navidrome/Subsonic and Spotify (Tauri, prebuilt)'
+arch=('x86_64')
+url='https://github.com/MaxwellIsaacs/GuteMusik'
+license=('GPL-3.0-or-later')
+depends=('alsa-lib' 'gcc-libs' 'glibc' 'gtk3' 'hicolor-icon-theme' 'openssl' 'webkit2gtk-4.1')
+provides=('gutemusik')
+conflicts=('gutemusik')
+options=('!strip' '!debug')
+# Tauri deb naming: <productName>_<version>_<arch>.deb
+source_x86_64=("GuteMusik_${_ver}_amd64.deb::$url/releases/download/v$_ver/GuteMusik_${_ver}_amd64.deb")
+source=("LICENSE-$pkgver::https://raw.githubusercontent.com/MaxwellIsaacs/GuteMusik/v$_ver/LICENSE"
+        'gutemusik.desktop')
+# TODO: fill in once the release exists (updpkgsums).
+sha256sums=('SKIP'
+            '5c7ed469c3df98b240f652f3eed044298d2742ae0316a2b4dfbc77cd79135d4b')
+sha256sums_x86_64=('SKIP')
+
+prepare() {
+  mkdir -p deb
+  bsdtar -xf data.tar.* -C deb
+}
+
+package() {
+  # Tauri names the binary after the cargo bin or productName depending on
+  # version; take whatever single binary the deb ships.
+  local bin=(deb/usr/bin/*)
+  (( ${#bin[@]} == 1 )) || { error "expected one binary in deb/usr/bin"; return 1; }
+  install -Dm755 "${bin[0]}" "$pkgdir/usr/bin/gutemusik"
+
+  install -Dm644 gutemusik.desktop -t "$pkgdir/usr/share/applications"
+  local png size
+  for png in deb/usr/share/icons/hicolor/*/apps/*.png; do
+    size=${png#deb/usr/share/icons/hicolor/}; size=${size%%/*}
+    install -Dm644 "$png" "$pkgdir/usr/share/icons/hicolor/$size/apps/gutemusik.png"
+  done
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}

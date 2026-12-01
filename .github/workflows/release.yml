@@ -1,0 +1,143 @@
+name: Release
+
+# Tag push (v0.1.0-alpha) or manual run. Builds Linux, macOS and (best effort)
+# Windows, uploads to one draft prerelease. Publish the draft by hand.
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Gated plugins (downloader, spotify-export, terminal) stay out of releases.
+  VITE_ENABLE_PLUGINS: 'false'
+  CARGO_TERM_COLOR: always
+
+jobs:
+  create-release:
+    runs-on: ubuntu-latest
+    outputs:
+      release_id: ${{ steps.release.outputs.result }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Resolve tag
+        id: tag
+        run: |
+          version=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          tag="v$version"
+          if [ "$GITHUB_REF_TYPE" = tag ] && [ "$GITHUB_REF_NAME" != "$tag" ]; then
+            echo "::error::tag $GITHUB_REF_NAME does not match tauri.conf.json version $version"
+            exit 1
+          fi
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+      # One draft up front so the matrix jobs never race to create duplicates.
+      # Reuses an existing draft for the same tag on re-runs.
+      - name: Create draft release
+        id: release
+        uses: actions/github-script@v7
+        env:
+          TAG: ${{ steps.tag.outputs.tag }}
+          VERSION: ${{ steps.tag.outputs.version }}
+        with:
+          script: |
+            const { TAG, VERSION } = process.env;
+            const { owner, repo } = context.repo;
+            const releases = await github.paginate(github.rest.repos.listReleases, { owner, repo });
+            const existing = releases.find(r => r.tag_name === TAG);
+            if (existing) {
+              if (!existing.draft) core.setFailed(`release ${TAG} is already published`);
+              return existing.id;
+            }
+            const body = [
+              `Alpha build of GuteMusik ${VERSION}. Expect rough edges.`,
+              '',
+              '## Downloads',
+              `- Linux: \`GuteMusik_${VERSION}_amd64.AppImage\` (any distro, \`chmod +x\` and run) or \`GuteMusik_${VERSION}_amd64.deb\` (Debian/Ubuntu). Arch: \`yay -S gutemusik-bin\`.`,
+              `- macOS: \`GuteMusik_${VERSION}_universal.dmg\` (Apple Silicon and Intel).`,
+              '- Windows: the `-setup.exe`, if present. Untested.',
+              '',
+              '## macOS: unsigned app',
+              'The app is not signed or notarized, so Gatekeeper blocks the first launch.',
+              'Drag GuteMusik to Applications, then right-click (or Control-click) it, choose **Open**, and confirm.',
+              'If macOS says the app is damaged, run `xattr -dr com.apple.quarantine /Applications/GuteMusik.app` once.',
+            ].join('\n');
+            const { data } = await github.rest.repos.createRelease({
+              owner, repo,
+              tag_name: TAG,
+              target_commitish: context.sha,
+              name: `GuteMusik ${VERSION}`,
+              body,
+              draft: true,
+              prerelease: true,
+            });
+            return data.id;
+
+  build:
+    needs: create-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # 22.04 so the AppImage runs on older glibc too.
+          - platform: ubuntu-22.04
+            args: ''
+            experimental: false
+          - platform: macos-latest
+            args: '--target universal-apple-darwin'
+            experimental: false
+          # Untested. MSI rejects the non-numeric prerelease version, so NSIS only.
+          - platform: windows-latest
+            args: '--bundles nsis'
+            experimental: true
+    runs-on: ${{ matrix.platform }}
+    continue-on-error: ${{ matrix.experimental }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux system deps
+        if: startsWith(matrix.platform, 'ubuntu')
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
+            libxdo-dev libssl-dev libasound2-dev pkg-config patchelf file
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ startsWith(matrix.platform, 'macos') && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
+          key: release
+
+      - run: npm ci
+
+      # Fails if Cargo.lock is stale; the build then uses it as is (vergen 9.0.6).
+      - name: Check Cargo.lock
+        working-directory: src-tauri
+        run: cargo metadata --locked --format-version 1 > /dev/null
+
+      # beforeBuildCommand (npm run build) builds the frontend. Default cargo
+      # features only: never terminal or dev-hooks.
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          releaseId: ${{ needs.create-release.outputs.release_id }}
+          args: ${{ matrix.args }}

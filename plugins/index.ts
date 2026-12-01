@@ -6,7 +6,6 @@ import linerNotes from './liner-notes';
 import stats from './stats';
 import crateDigger from './crate-digger';
 import coverColors from './cover-colors';
-import shareCard from './share-card';
 import scrobbler from './scrobbler';
 import radio from './radio';
 
@@ -18,7 +17,6 @@ const frontendPlugins: PluginDefinition[] = [
   linerNotes,
   crateDigger,
   coverColors,
-  shareCard,
   scrobbler,
   radio,
 ];

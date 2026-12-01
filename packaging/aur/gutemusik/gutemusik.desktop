@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=GuteMusik
+GenericName=Music Player
+Comment=Music player for Navidrome/Subsonic and Spotify
+Exec=gutemusik
+Icon=gutemusik
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+Keywords=music;player;subsonic;navidrome;spotify;
+StartupWMClass=GuteMusik

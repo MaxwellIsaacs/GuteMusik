@@ -1,10 +1,10 @@
 [package]
 name = "app"
-version = "0.1.0"
-description = "A Tauri App"
-authors = ["you"]
+version = "0.1.0-alpha"
+description = "Music player for Navidrome/Subsonic and Spotify"
+authors = ["Max Isaacs"]
 license = "GPL-3.0-or-later"
-repository = ""
+repository = "https://github.com/MaxwellIsaacs/GuteMusik"
 edition = "2021"
 rust-version = "1.80"
 
@@ -12,7 +12,10 @@ rust-version = "1.80"
 
 [features]
 default = ["plugins"]
-plugins = ["dep:id3", "dep:urlencoding", "dep:portable-pty"]
+plugins = ["dep:id3", "dep:urlencoding"]
+# Built-in terminal plugin: a PTY any frontend code can drive, i.e. a shell for
+# every imported plugin too. Opt-in builds only, never in a release.
+terminal = ["dep:portable-pty"]
 # Perf harness only (never in a shipped build): webview devtools (so
 # WEBKIT_INSPECTOR_HTTP_SERVER works) and the GUTEMUSIK_AUTOPLAY startup hook.
 dev-hooks = ["tauri/devtools"]
@@ -50,6 +53,8 @@ tauri = { version = "2.10.0", features = [] }
 tauri-plugin-log = "2"
 tauri-plugin-shell = "2"
 tauri-plugin-store = "2"
+# Rust-side only (no webview capability): confirms the track-change command.
+tauri-plugin-dialog = "2"
 
 # Shared audio engine
 erggoed-audio-engine = { path = "crates/erggoed-audio-engine" }

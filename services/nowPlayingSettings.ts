@@ -6,7 +6,8 @@ export type NotifyMode = 'off' | 'unfocused' | 'always';
 export interface NowPlayingSettings {
   /** Desktop notification on track change. Default: only while the window is unfocused. */
   notify: NotifyMode;
-  /** Shell command run on every track change with GUTEMUSIK_* env vars ('' = none). */
+  /** Legacy: the track-change command used to live here. Rust owns it now
+   *  (media_get_hook / media_set_hook); only read once to migrate it. */
   hook: string;
 }
 
@@ -45,4 +46,13 @@ export function onNowPlayingSettings(cb: (s: NowPlayingSettings) => void): () =>
 /** Should this track change raise a desktop notification? */
 export function shouldNotify(mode: NotifyMode, windowHidden: boolean): boolean {
   return mode === 'always' || (mode === 'unfocused' && windowHidden);
+}
+
+/** Move a track-change command saved by an older build into Rust (which asks
+ *  the user to allow it), then forget the local copy either way. */
+export async function migrateLegacyHook(setHook: (cmd: string) => Promise<boolean>): Promise<void> {
+  const legacy = getNowPlayingSettings().hook.trim();
+  if (!legacy) return;
+  setNowPlayingSettings({ hook: '' });
+  await setHook(legacy).catch(() => false);
 }

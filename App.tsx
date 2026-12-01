@@ -17,6 +17,7 @@ import { AlbumView } from './views/AlbumView';
 import { SearchView } from './views/SearchView';
 import { ServerConfig } from './views/ServerConfig';
 import { SetupWizard, SETUP_DONE_KEY } from './components/SetupWizard';
+import { migrateLegacyHook } from './services/nowPlayingSettings';
 import { AddMusicWizard } from './views/AddMusicWizard';
 import { NewPlaylistWizard, NewPlaylistKind } from './components/NewPlaylistWizard';
 import { useLocalPlaylists } from './context/LocalPlaylistsContext';
@@ -186,6 +187,8 @@ const App = () => {
     setSetupOpen(false);
   }, []);
   const openSetup = useCallback(() => setSetupOpen(true), []);
+  // A track-change command from an older build moves into Rust (one prompt).
+  useEffect(() => { void migrateLegacyHook(cmd => invoke<boolean>('media_set_hook', { cmd })); }, []);
 
   // Pending scroll position to restore after back/forward navigation
   const pendingScrollRef = useRef<number | null>(null);

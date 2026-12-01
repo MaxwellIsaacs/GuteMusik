@@ -9,7 +9,7 @@ mod spotify;
 use audio::engine::AudioEngineHandle;
 #[cfg(feature = "plugins")]
 use plugins::downloader::DownloaderState;
-#[cfg(feature = "plugins")]
+#[cfg(feature = "terminal")]
 use plugins::terminal::TerminalState;
 use tauri::Manager;
 
@@ -43,6 +43,7 @@ fn dev_autoplay() -> Option<String> {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_store::Builder::new().build())
         .setup(|app| {
             let _ = since_start();
@@ -65,9 +66,9 @@ pub fn run() {
             {
                 // Initialize downloader state
                 app.manage(DownloaderState::default());
-                // Initialize terminal state
-                app.manage(TerminalState::default());
             }
+            #[cfg(feature = "terminal")]
+            app.manage(TerminalState::default());
 
             Ok(())
         })
@@ -113,6 +114,8 @@ pub fn run() {
             library::library_set_liked,
             library::library_stream_url,
             media::media_now_playing,
+            media::media_get_hook,
+            media::media_set_hook,
             media::media_playback,
             media::media_stopped,
             #[cfg(feature = "plugins")]
@@ -143,13 +146,13 @@ pub fn run() {
             plugins::downloader::downloader_set_music_dir,
             #[cfg(feature = "plugins")]
             plugins::downloader::downloader_retry_album,
-            #[cfg(feature = "plugins")]
+            #[cfg(feature = "terminal")]
             plugins::terminal::terminal_spawn,
-            #[cfg(feature = "plugins")]
+            #[cfg(feature = "terminal")]
             plugins::terminal::terminal_write,
-            #[cfg(feature = "plugins")]
+            #[cfg(feature = "terminal")]
             plugins::terminal::terminal_resize,
-            #[cfg(feature = "plugins")]
+            #[cfg(feature = "terminal")]
             plugins::terminal::terminal_kill,
         ])
         .run(tauri::generate_context!())

@@ -202,7 +202,7 @@ body {
   height: 100%;
   max-width: none; /* preflight caps img at 100%, which pinned the width and slid the zoom left */
   max-height: none;
-  transition: top 500ms ease, left 500ms ease, width 500ms ease, height 500ms ease;
+  transition: top 260ms ease-out, left 260ms ease-out, width 260ms ease-out, height 260ms ease-out;
 }
 .group:hover .cover-zoom { top: -2.5%; left: -2.5%; width: 105%; height: 105%; }
 .group:hover .cover-zoom-sm { top: -1.5%; left: -1.5%; width: 103%; height: 103%; }

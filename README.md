@@ -46,9 +46,17 @@ GuteMusik merges your Navidrome (or any Subsonic server) library and your Spotif
 
 ## Install
 
-GuteMusik is in alpha and is developed and tested on Linux. macOS should build; Windows is untested. There are no prebuilt binaries yet, so build from source.
+GuteMusik is in alpha and is developed and tested on Linux. macOS builds are provided but lightly tested; Windows is untested.
 
 You need a Subsonic-compatible server (Navidrome recommended), a Spotify Premium account, or both.
+
+### Download
+
+Prebuilt binaries are on the [Releases page](https://github.com/MaxwellIsaacs/GuteMusik/releases):
+
+- **Linux:** `GuteMusik_<version>_amd64.AppImage` (any distro: `chmod +x` it and run) or `GuteMusik_<version>_amd64.deb` (Debian/Ubuntu: `sudo apt install ./GuteMusik_*.deb`)
+- **macOS:** `GuteMusik_<version>_universal.dmg` (Apple Silicon and Intel). The app is unsigned: on first launch right-click it in Applications, choose **Open**, then confirm.
+- **Windows:** a `-setup.exe` when the experimental build succeeds.
 
 ### From Source
 
@@ -67,6 +75,16 @@ On NixOS, `nix develop` with the included [flake.nix](flake.nix) gives you the t
 ```bash
 npm run tauri:build
 ```
+
+### Arch Linux (AUR)
+
+```bash
+yay -S gutemusik        # build from the release tag
+yay -S gutemusik-bin    # prebuilt release .deb
+yay -S gutemusik-git    # latest alpha branch
+```
+
+PKGBUILDs live in [packaging/aur](packaging/aur).
 
 ## Setup
 
@@ -114,7 +132,7 @@ Settings has a Spotify section: **Connect** opens Spotify's consent page in your
   ```
 
   Category is `x-gutemusik.now-playing` for daemons that match on that.
-- **Hook**: Settings → Now playing → Track change command runs `sh -c '<cmd>'` on every track change with `GUTEMUSIK_TITLE`, `GUTEMUSIK_ARTIST`, `GUTEMUSIK_ALBUM`, `GUTEMUSIK_SOURCE` (`spotify`/`navidrome`), `GUTEMUSIK_DURATION` (s), `GUTEMUSIK_COVER` (local file) and `GUTEMUSIK_COVER_URL`. Use it for anything else (scrobblers, status bars, OBS, lights).
+- **Hook**: Settings → Now playing → Track change command (saving asks you to allow it in a system dialog) runs `sh -c '<cmd>'` on every track change with `GUTEMUSIK_TITLE`, `GUTEMUSIK_ARTIST`, `GUTEMUSIK_ALBUM`, `GUTEMUSIK_SOURCE` (`spotify`/`navidrome`), `GUTEMUSIK_DURATION` (s), `GUTEMUSIK_COVER` (local file) and `GUTEMUSIK_COVER_URL`. Use it for anything else (scrobblers, status bars, OBS, lights).
 
 ## Stack
 
@@ -132,6 +150,7 @@ Plugins are React components that talk to the app through `usePluginAPI()`.
 `npm run plugin:new <id>` scaffolds one, `npm run plugin:build <dir>` bundles and
 checks it, Settings → Plugins installs it. Guide: [PLUGINS.md](PLUGINS.md).
 Rust-side features are built-ins behind Cargo features (see `plugins/downloader`).
+Imported plugins run in the app's page and are not sandboxed yet, but cannot start programs on your machine; see [What a plugin can do](PLUGINS.md#permissions). Install plugins you trust.
 
 ## Contributing
 

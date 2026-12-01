@@ -78,7 +78,7 @@ const AlbumCard: React.FC<AlbumCardProps> = ({
                     <div className="absolute top-3 left-3 w-2 h-2 rounded-full bg-white" />
                 )}
                 {/* Hover play */}
-                <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                <div className="absolute inset-0 flex items-center justify-center opacity-0 group-hover:opacity-100">
                     <button
                         onClick={(e) => { e.stopPropagation(); onPlay(); }}
                         className="w-10 h-10 rounded-full bg-white/90 flex items-center justify-center hover:scale-110 transition-transform"
