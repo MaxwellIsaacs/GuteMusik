@@ -1,0 +1,111 @@
+import SwiftUI
+
+struct AllFreshReleasesView: View {
+    @Environment(\.appContainer) private var container
+    let vm: AllFreshReleasesViewModel
+
+    @Namespace private var releaseZoomNamespace
+
+    private static let monthFormatter: DateFormatter = {
+        let f = DateFormatter()
+        f.dateFormat = "LLLL yyyy"
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.timeZone = .current
+        return f
+    }()
+
+    var body: some View {
+        Group {
+            if vm.isLoading {
+                ProgressView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if vm.groupedReleases.isEmpty {
+                ContentUnavailableView {
+                    Label("No Recent Releases", systemImage: "sparkles")
+                } description: {
+                    Text("Nothing in the past 3 months from artists you listen to.")
+                }
+            } else {
+                scrollContent
+            }
+        }
+        .navigationTitle("Fresh Releases")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await vm.loadReleases() }
+    }
+
+    @ViewBuilder
+    private var scrollContent: some View {
+        List {
+            ForEach(vm.groupedReleases, id: \.month) { section in
+                Section(Self.monthFormatter.string(from: section.month)) {
+                    ForEach(Array(section.items.enumerated()), id: \.offset) { _, release in
+                        NavigationLink {
+                            FreshReleaseDetailView(
+                                release: release,
+                                providers: container?.externalProvidersStore.load() ?? []
+                            )
+                            .minidiscZoomTransition(
+                                sourceID: release.id ?? "\(release.artistName)-\(release.title)",
+                                in: releaseZoomNamespace
+                            )
+                        } label: {
+                            FreshReleaseRow(
+                                release: release,
+                                zoomSourceId: release.id ?? "\(release.artistName)-\(release.title)",
+                                zoomNamespace: releaseZoomNamespace
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        .listStyle(.plain)
+        .refreshable { await vm.loadReleases() }
+    }
+
+    private struct FreshReleaseRow: View {
+        let release: AlbumRecommendation
+        var zoomSourceId: String? = nil
+        var zoomNamespace: Namespace.ID? = nil
+
+        private static let relativeFormatter: RelativeDateTimeFormatter = {
+            let f = RelativeDateTimeFormatter()
+            f.unitsStyle = .full
+            return f
+        }()
+
+        var body: some View {
+            HStack(spacing: MinidiscSpacing.m) {
+                Color.clear
+                    .aspectRatio(1, contentMode: .fit)
+                    .overlay {
+                        ExternalCoverView(url: release.coverArtURL) {
+                            Color.secondary.opacity(0.2)
+                        }
+                    }
+                    .minidiscCoverStyle()
+                    .frame(width: 52, height: 52)
+                    .minidiscMatchedTransitionSource(id: zoomSourceId, in: zoomNamespace)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(release.title)
+                        .font(.minidiscCellTitle)
+                        .lineLimit(1)
+                    Text(release.artistName)
+                        .font(.minidiscCaption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                    if let date = release.releaseDate {
+                        Text(Self.relativeFormatter.localizedString(for: date, relativeTo: Date()))
+                            .font(.minidiscCaption2)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                }
+
+                Spacer(minLength: 0)
+            }
+        }
+    }
+}

@@ -1,0 +1,44 @@
+import Foundation
+
+/// Detects the actual container because server suffixes can disagree with transcoded bytes.
+nonisolated enum AudioContainer: String, Sendable, CaseIterable {
+    case mp4  = "m4a"
+    case flac = "flac"
+    case mp3  = "mp3"
+    case aac  = "aac"
+    case ogg  = "ogg"
+    case wav  = "wav"
+    case aiff = "aiff"
+
+    /// Bytes needed to recognise every container below (`FORM`/`RIFF` need the type at offset 8).
+    static let magicPrefixLength = 12
+
+    static func sniff(magic bytes: [UInt8]) -> AudioContainer? {
+        func matches(_ ascii: String, at offset: Int) -> Bool {
+            let pattern = Array(ascii.utf8)
+            guard bytes.count >= offset + pattern.count else { return false }
+            return Array(bytes[offset..<offset + pattern.count]) == pattern
+        }
+
+        if matches("fLaC", at: 0) { return .flac }
+        if matches("OggS", at: 0) { return .ogg }
+        if matches("RIFF", at: 0), matches("WAVE", at: 8) { return .wav }
+        if matches("FORM", at: 0), matches("AIFF", at: 8) || matches("AIFC", at: 8) { return .aiff }
+        // ISO-BMFF: the `ftyp` box type sits after the 4-byte box size.
+        if matches("ftyp", at: 4) { return .mp4 }
+        if matches("ID3", at: 0) { return .mp3 }
+        // ADTS AAC has a 12-bit sync word and layer 00. Check it before the
+        // shorter MPEG sync pattern, otherwise valid AAC is mislabelled as MP3.
+        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] & 0xF6 == 0xF0 { return .aac }
+        // Bare MPEG audio frame sync: 11 set bits.
+        if bytes.count >= 2, bytes[0] == 0xFF, bytes[1] & 0xE0 == 0xE0 { return .mp3 }
+        return nil
+    }
+
+    static func sniff(atPath path: String) -> AudioContainer? {
+        guard let handle = FileHandle(forReadingAtPath: path) else { return nil }
+        defer { try? handle.close() }
+        guard let prefix = try? handle.read(upToCount: magicPrefixLength), !prefix.isEmpty else { return nil }
+        return sniff(magic: [UInt8](prefix))
+    }
+}

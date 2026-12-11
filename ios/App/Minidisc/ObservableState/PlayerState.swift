@@ -1,0 +1,108 @@
+import Foundation
+import Observation
+import SwiftSonic
+
+@Observable
+@MainActor
+final class PlayerState {
+    /// Internal identity of the current queue session. Async producers verify it
+    /// before committing results so an old session cannot append into a replacement.
+    @ObservationIgnored var queueGeneration: UInt64 = 0
+    /// Every structural queue edit invalidates row actions captured before that edit, including
+    /// edits involving two occurrences of the same song.
+    @ObservationIgnored private(set) var queueRevision: UInt64 = 0
+    var currentTrack: DisplayableSong?
+    var queue: [DisplayableSong] = [] {
+        didSet { queueRevision &+= 1 }
+    }
+    var currentIndex: Int = 0
+    var playbackState: PlaybackState = .idle {
+        didSet {
+            switch playbackState {
+            case .loading:
+                waitingReason = nil
+                waitingReason = .loading
+            case .playing:
+                if oldValue == .paused { waitingReason = .loading }
+            case .idle, .paused, .error: waitingReason = nil
+            }
+        }
+    }
+    /// Waiting is presentation state, independent from the listener's Play/Pause intent.
+    var waitingReason: PlaybackWaitingReason? {
+        didSet {
+            guard oldValue != waitingReason else { return }
+            updateWaitingMessage()
+        }
+    }
+    private var visibleWaitingReason: PlaybackWaitingReason?
+    @ObservationIgnored private var waitingMessageTask: Task<Void, Never>?
+    @ObservationIgnored private let waitingMessageDelay: Duration
+    var wantsPlayback: Bool { playbackState == .playing || playbackState == .loading }
+
+    var playbackStatusMessage: String? {
+        if wantsPlayback, let visibleWaitingReason { return visibleWaitingReason.title }
+        if case .error(let error) = playbackState { return UserFacingError.from(error).displayMessage }
+        if !isPlaybackAvailable { return String(localized: "Reconnect to resume") }
+        return nil
+    }
+    var position: TimeInterval = 0
+    var duration: TimeInterval = 0
+    var repeatMode: RepeatMode = .off
+    var isShuffled: Bool = false
+    /// False when a restored track cannot be resolved (offline + streamed only).
+    /// Resets to true when normal playback starts.
+    var isPlaybackAvailable: Bool = true
+    /// Non-nil when the player is in live stream mode (radio playback).
+    /// Mutually exclusive with active queue playback: starting play(tracks:) clears this to nil.
+    var currentRadio: InternetRadioStation?
+    var isLiveStream: Bool { currentRadio != nil }
+    /// True when the current playback session was started via Smart Shuffle.
+    /// Survives skips and pauses; resets on new explicit play, radio, stop, or cold start.
+    var isSmartShuffleActive: Bool = false
+    var isAutoExtendEnabled: Bool
+    /// Index separating requested tracks from the auto-extended tail; nil means no extension.
+    var originalQueueEndIndex: Int?
+
+    init(isAutoExtendEnabled: Bool = false, waitingMessageDelay: Duration = .milliseconds(700)) {
+        self.isAutoExtendEnabled = isAutoExtendEnabled
+        self.waitingMessageDelay = waitingMessageDelay
+    }
+
+    private func updateWaitingMessage() {
+        waitingMessageTask?.cancel()
+        waitingMessageTask = nil
+        guard let reason = waitingReason, wantsPlayback else {
+            visibleWaitingReason = nil
+            return
+        }
+        if visibleWaitingReason != nil {
+            visibleWaitingReason = reason
+            return
+        }
+        let delay = waitingMessageDelay
+        waitingMessageTask = Task { [weak self] in
+            do { try await Task.sleep(for: delay) }
+            catch { return }
+            guard let self, self.wantsPlayback, self.waitingReason == reason else { return }
+            self.visibleWaitingReason = reason
+            self.waitingMessageTask = nil
+        }
+    }
+
+    var queueIcon: (symbolName: String, isActiveMode: Bool) {
+        if repeatMode == .one    { return ("repeat.1", true) }
+        if repeatMode == .all    { return ("repeat",   true) }
+        if isShuffled            { return ("shuffle",  true) }
+        if isSmartShuffleActive  { return ("sparkles", true) }
+        return ("list.bullet", false)
+    }
+
+    var queueModeBadge: String? {
+        if repeatMode == .one   { return "repeat.1" }
+        if repeatMode == .all   { return "repeat" }
+        if isShuffled           { return "shuffle" }
+        if isSmartShuffleActive { return "sparkles" }
+        return nil
+    }
+}

@@ -1,0 +1,92 @@
+import SwiftUI
+
+struct PlaylistCoverPicker: View {
+    let selectedGradient: PlaylistGradientShape?
+    let isPhotoSelected: Bool
+    var photoPreview: PlatformImage? = nil
+    var showsPhotoOption: Bool = true
+    var leadingLabel: LocalizedStringKey = "None"
+    var leadingCoverArtId: String? = nil
+    let onSelectLeading: () -> Void
+    var onSelectPhoto: () -> Void = {}
+    let onSelectGradient: (PlaylistGradientShape) -> Void
+
+    private var isLeadingSelected: Bool { selectedGradient == nil && !isPhotoSelected }
+
+    var body: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: MinidiscSpacing.m) {
+                PlaylistCoverSwatch(isSelected: isLeadingSelected, label: leadingLabel, action: onSelectLeading) {
+                    if let leadingCoverArtId {
+                        CoverArtView(id: leadingCoverArtId, size: 120)
+                    } else {
+                        ZStack {
+                            RoundedRectangle(cornerRadius: MinidiscCornerRadius.standard).fill(Color.secondary.opacity(0.15))
+                            Image(systemName: "nosign").font(.title3).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+
+                if showsPhotoOption {
+                    PlaylistCoverSwatch(isSelected: isPhotoSelected, label: "Photo", action: onSelectPhoto) {
+                        ZStack {
+                            if let photoPreview {
+                                platformImage(photoPreview).resizable().aspectRatio(1, contentMode: .fill)
+                            } else {
+                                RoundedRectangle(cornerRadius: MinidiscCornerRadius.standard).fill(Color.secondary.opacity(0.15))
+                                Image(systemName: "photo").font(.title3).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                }
+
+                ForEach(PlaylistGradientShape.selectable) { shape in
+                    PlaylistCoverSwatch(
+                        isSelected: selectedGradient == shape,
+                        label: LocalizedStringKey(shape.displayName),
+                        action: { onSelectGradient(shape) }
+                    ) {
+                        PlaylistGradientView(spec: .neutral(shape: shape))
+                    }
+                }
+            }
+            .padding(.vertical, MinidiscSpacing.xs)
+        }
+    }
+
+    private func platformImage(_ image: PlatformImage) -> Image {
+        Image(uiImage: image)
+    }
+}
+
+struct PlaylistCoverSwatch<Content: View>: View {
+    let isSelected: Bool
+    let label: LocalizedStringKey
+    let action: () -> Void
+    @ViewBuilder let content: () -> Content
+
+    init(isSelected: Bool, label: LocalizedStringKey, action: @escaping () -> Void, @ViewBuilder content: @escaping () -> Content) {
+        self.isSelected = isSelected
+        self.label = label
+        self.action = action
+        self.content = content
+    }
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: MinidiscSpacing.xs) {
+                content()
+                    .frame(width: 60, height: 60)
+                    .clipShape(RoundedRectangle(cornerRadius: MinidiscCornerRadius.standard))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: MinidiscCornerRadius.standard)
+                            .strokeBorder(Color.minidiscAccent, lineWidth: isSelected ? 3 : 0)
+                    )
+                Text(label)
+                    .font(.caption2)
+                    .foregroundStyle(isSelected ? Color.minidiscAccent : Color.secondary)
+            }
+        }
+        .buttonStyle(.plain)
+    }
+}

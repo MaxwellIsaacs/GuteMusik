@@ -1,0 +1,39 @@
+import SwiftUI
+import SwiftSonic
+
+struct AlbumGridCell: View {
+    let album: AlbumID3
+    var zoomSourceId: String? = nil
+    var zoomNamespace: Namespace.ID? = nil
+
+    @Environment(\.appContainer) private var container
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
+            GeometryReader { geo in
+                CoverArtView(id: album.coverArt ?? album.id, size: Int(geo.size.width * 2))
+                    .frame(width: geo.size.width, height: geo.size.width)
+                    .minidiscCoverStyle(cornerRadius: MinidiscCornerRadius.standard)
+            }
+            .aspectRatio(1, contentMode: .fit)
+            .minidiscMatchedTransitionSource(id: zoomSourceId, in: zoomNamespace)
+
+            CoverCardMetadata(title: album.name, subtitle: album.artist)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .lazyCollectionContextMenu(
+            itemType: .album,
+            itemId: album.id,
+            displayName: album.name,
+            displaySubtitle: album.artist ?? "",
+            coverArtId: album.coverArt,
+            favoriteType: .album,
+            songLoader: {
+                guard let c = container else { return [] }
+                let loaded = try await c.libraryService.album(id: album.id)
+                return (loaded.song ?? []).map { DisplayableSong(from: $0, isDownloaded: false) }
+            }
+        )
+    }
+}

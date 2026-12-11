@@ -1,0 +1,22 @@
+import Foundation
+import UIKit
+
+extension PlatformImage {
+    /// Returns a copy scaled down so neither dimension exceeds maxDimension.
+    /// Returns self unchanged if already within bounds.
+    nonisolated func resized(maxDimension: CGFloat) -> PlatformImage {
+        let maxSide = max(size.width, size.height)
+        guard maxSide > maxDimension else { return self }
+        let scale = maxDimension / maxSide
+        let newSize = CGSize(
+            width: (size.width * scale).rounded(),
+            height: (size.height * scale).rounded()
+        )
+        let renderer = UIGraphicsImageRenderer(size: newSize)
+        return renderer.image { _ in draw(in: CGRect(origin: .zero, size: newSize)) }
+    }
+
+    nonisolated func jpgData(quality: CGFloat) -> Data? {
+        return jpegData(compressionQuality: quality)
+    }
+}

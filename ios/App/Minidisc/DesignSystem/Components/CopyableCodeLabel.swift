@@ -1,0 +1,49 @@
+import SwiftUI
+
+struct CopyableCodeLabel: View {
+    let code: String
+
+    @State private var isCopied = false
+    @State private var feedbackTask: Task<Void, Never>?
+
+    var body: some View {
+        HStack(spacing: MinidiscSpacing.xs) {
+            Text(code)
+                .font(.system(.caption, design: .monospaced))
+                .foregroundStyle(isCopied ? MinidiscColors.accent : MinidiscColors.textTertiary)
+
+            if isCopied {
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(MinidiscColors.accent)
+                    .transition(.scale(scale: 0.6).combined(with: .opacity))
+            }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { copyCode() }
+        .animation(.easeInOut(duration: 0.15), value: isCopied)
+        .sensoryFeedback(.impact(intensity: 0.5), trigger: isCopied) { _, newValue in newValue }
+        .accessibilityLabel("Error code \(code)")
+        .accessibilityHint("Double tap to copy")
+        .accessibilityAddTraits(.isButton)
+        .onDisappear {
+            feedbackTask?.cancel()
+        }
+    }
+
+    private func copyCode() {
+        PlatformPasteboard.copy(code)
+        feedbackTask?.cancel()
+        isCopied = true
+        feedbackTask = Task {
+            try? await Task.sleep(for: .seconds(1.5))
+            guard !Task.isCancelled else { return }
+            isCopied = false
+        }
+    }
+}
+
+#Preview("CopyableCodeLabel") {
+    CopyableCodeLabel(code: "E-DNS")
+        .padding()
+}

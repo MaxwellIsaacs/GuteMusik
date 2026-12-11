@@ -1,0 +1,47 @@
+import Foundation
+import SwiftSonic
+
+nonisolated enum SongSort: String, CaseIterable, Sendable {
+    case title
+    case artist
+    case recentlyAdded
+    case releaseDate
+
+    var label: String {
+        switch self {
+        case .title: return "Title"
+        case .artist: return "Artist"
+        case .recentlyAdded: return "Recently Added"
+        case .releaseDate: return "Release Date"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .title: return "textformat"
+        case .artist: return "music.mic"
+        case .recentlyAdded: return "clock"
+        case .releaseDate: return "calendar"
+        }
+    }
+
+    /// Orders songs. Missing fields (no `created`, no `year`) sort last.
+    func sorted(_ songs: [Song]) -> [Song] {
+        switch self {
+        case .title:
+            return songs.sorted { key($0).localizedStandardCompare(key($1)) == .orderedAscending }
+        case .artist:
+            return songs.sorted {
+                let byArtist = ($0.artist ?? "").localizedStandardCompare($1.artist ?? "")
+                if byArtist != .orderedSame { return byArtist == .orderedAscending }
+                return key($0).localizedStandardCompare(key($1)) == .orderedAscending
+            }
+        case .recentlyAdded:
+            return songs.sorted { ($0.created ?? .distantPast) > ($1.created ?? .distantPast) }
+        case .releaseDate:
+            return songs.sorted { ($0.year ?? Int.min) > ($1.year ?? Int.min) }
+        }
+    }
+
+    private func key(_ song: Song) -> String { song.sortName ?? song.title }
+}

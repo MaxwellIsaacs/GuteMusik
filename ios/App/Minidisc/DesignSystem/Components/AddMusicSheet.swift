@@ -1,0 +1,755 @@
+import SwiftUI
+import SwiftData
+import SwiftSonic
+import OSLog
+
+/// Shared selection across the navigation stack. Existing playlist tracks are excluded.
+@MainActor
+@Observable
+final class AddMusicSelection {
+    private(set) var selected: [DisplayableSong] = []
+    let existingIds: Set<String>
+
+    init(existingIds: [String]) { self.existingIds = Set(existingIds) }
+
+    var count: Int { selected.count }
+    func isSelected(_ song: DisplayableSong) -> Bool { selected.contains { $0.id == song.id } }
+    func isExisting(_ song: DisplayableSong) -> Bool { existingIds.contains(song.id) }
+
+    func toggle(_ song: DisplayableSong) {
+        guard !isExisting(song) else { return }
+        if let idx = selected.firstIndex(where: { $0.id == song.id }) {
+            selected.remove(at: idx)
+        } else {
+            selected.append(song)
+        }
+    }
+
+    func add(_ songs: [DisplayableSong]) {
+        for song in songs where !isExisting(song) && !isSelected(song) {
+            selected.append(song)
+        }
+    }
+
+    func addableCount(in songs: [DisplayableSong]) -> Int {
+        songs.filter { !isExisting($0) && !isSelected($0) }.count
+    }
+}
+
+enum AddMusicRoute: Hashable {
+    case allAlbums
+    case allArtists
+    case allPlaylists
+    case favorites
+    case downloads
+    case albumSongs(id: String, name: String)
+    case artistAlbums(id: String, name: String)
+    case playlistSongs(id: String, name: String)
+}
+
+enum AddMusicSongSource: Hashable {
+    case album(id: String)
+    case artist(id: String)
+    case playlist(id: String)
+    case favorites
+}
+
+/// The caller must confirm the append succeeded before the selection is discarded.
+struct AddMusicSheet: View {
+    let playlistName: String
+    /// Returns true only after the selected songs have been saved.
+    let onCommit: ([DisplayableSong]) async -> Bool
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var selection: AddMusicSelection
+    @State private var searchText = ""
+    @State private var isSaving = false
+    @State private var saveFailed = false
+
+    init(playlistName: String, existingTrackIds: [String], onCommit: @escaping ([DisplayableSong]) async -> Bool) {
+        self.playlistName = playlistName
+        self.onCommit = onCommit
+        _selection = State(initialValue: AddMusicSelection(existingIds: existingTrackIds))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Group {
+                if searchText.trimmingCharacters(in: .whitespaces).isEmpty {
+                    libraryRoot
+                } else {
+                    AddMusicSearchResults(query: searchText)
+                }
+            }
+            .navigationDestination(for: AddMusicRoute.self) { route in
+                destination(for: route)
+            }
+            .navigationTitle("Add to \(playlistName)")
+            .navigationBarTitleDisplayModeInline()
+            .toolbar { toolbar }
+        }
+        .searchable(text: $searchText, prompt: "Find in library")
+        .tint(.primary)
+        .interactiveDismissDisabled(isSaving)
+        .safeAreaInset(edge: .bottom) {
+            if saveFailed {
+                Text("Your selection is kept. Try adding it again.")
+                    .font(.subheadline)
+                    .frame(maxWidth: .infinity)
+                    .padding()
+                    .background(.regularMaterial)
+            }
+        }
+        .environment(selection)
+    }
+
+    private var libraryRoot: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: MinidiscSpacing.xl) {
+                VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
+                    Text("Library")
+                        .font(.minidiscShelfTitle)
+                    VStack(spacing: 0) {
+                        AddMusicLibraryRow(title: "Playlists", systemImage: "music.note.list", route: .allPlaylists)
+                        Divider().padding(.leading, 52)
+                        AddMusicLibraryRow(title: "Albums", systemImage: "square.stack", route: .allAlbums)
+                        Divider().padding(.leading, 52)
+                        AddMusicLibraryRow(title: "Artists", systemImage: "music.mic", route: .allArtists)
+                        Divider().padding(.leading, 52)
+                        AddMusicLibraryRow(title: "Favorites", systemImage: "star.fill", route: .favorites)
+                        Divider().padding(.leading, 52)
+                        AddMusicLibraryRow(title: "Downloads", systemImage: "arrow.down.circle.fill", route: .downloads)
+                    }
+                }
+                .padding(.horizontal, MinidiscSpacing.l)
+
+                AddMusicSongShelf(feed: .recentlyAdded, title: "Recently Added")
+                AddMusicSongShelf(feed: .recentlyPlayed, title: "Recently Played")
+            }
+            .padding(.vertical, MinidiscSpacing.m)
+        }
+    }
+
+    @ViewBuilder
+    private func destination(for route: AddMusicRoute) -> some View {
+        switch route {
+        case .allAlbums:        AddMusicAlbumList()
+        case .allArtists:       AddMusicArtistList()
+        case .allPlaylists:     AddMusicPlaylistList()
+        case .favorites:        AddMusicSongPicker(source: .favorites, title: "Favorites")
+        case .downloads:        AddMusicDownloadsList()
+        case let .albumSongs(id, name):    AddMusicSongPicker(source: .album(id: id), title: name)
+        case let .artistAlbums(id, name):  AddMusicArtistAlbumList(artistId: id, title: name)
+        case let .playlistSongs(id, name): AddMusicSongPicker(source: .playlist(id: id), title: name)
+        }
+    }
+
+    @ToolbarContentBuilder
+    private var toolbar: some ToolbarContent {
+        ToolbarItem(placement: .cancellationAction) {
+            Button("Close", systemImage: "xmark") { dismiss() }
+                .tint(.primary)
+                .disabled(isSaving)
+        }
+        ToolbarItem(placement: .confirmationAction) {
+            if isSaving {
+                ProgressView().controlSize(.small)
+            } else {
+                Button("Add Selection", systemImage: "checkmark") {
+                    Task {
+                        isSaving = true
+                        saveFailed = false
+                        let saved = await onCommit(selection.selected)
+                        isSaving = false
+                        if saved { dismiss() } else { saveFailed = true }
+                    }
+                }
+                .buttonStyle(.borderedProminent)
+                .disabled(selection.count == 0)
+            }
+        }
+    }
+}
+
+private struct AddMusicLibraryRow: View {
+    let title: String
+    let systemImage: String
+    let route: AddMusicRoute
+
+    var body: some View {
+        NavigationLink(value: route) {
+            HStack(spacing: MinidiscSpacing.m) {
+                ZStack {
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(Color.minidiscAccent)
+                        .frame(width: 30, height: 30)
+                    Image(systemName: systemImage)
+                        .font(.caption).fontWeight(.semibold)
+                        .foregroundStyle(.white)
+                }
+                Text(title)
+                    .font(.minidiscCellTitle)
+                    .foregroundStyle(.primary)
+                Spacer(minLength: 0)
+                Image(systemName: "chevron.right")
+                    .font(.caption)
+                    .fontWeight(.semibold)
+                    .foregroundStyle(.tertiary)
+            }
+            .padding(.vertical, MinidiscSpacing.m)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+private struct AddMusicSongRow: View {
+    let song: DisplayableSong
+    @Environment(AddMusicSelection.self) private var selection
+
+    var body: some View {
+        Button {
+            selection.toggle(song)
+        } label: {
+            HStack(spacing: MinidiscSpacing.l) {
+                CoverArtView(id: song.coverArtId ?? song.id, size: 120, cornerRadius: MinidiscCornerRadius.standard)
+                    .frame(width: 52, height: 52)
+                    .minidiscCoverStyle(cornerRadius: MinidiscCornerRadius.standard)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(song.title).font(.minidiscCellTitle).lineLimit(1)
+                    if let artist = song.artist {
+                        Text(artist).font(.minidiscCellSubtitle).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer(minLength: MinidiscSpacing.s)
+                trailingIcon
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(selection.isExisting(song))
+    }
+
+    @ViewBuilder
+    private var trailingIcon: some View {
+        if selection.isExisting(song) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(.tertiary)
+        } else if selection.isSelected(song) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.minidiscAccent)
+        } else {
+            Image(systemName: "plus.circle")
+                .font(.system(size: 18))
+                .foregroundStyle(Color.minidiscAccent)
+        }
+    }
+}
+
+private struct AddMusicSongPicker: View {
+    let source: AddMusicSongSource
+    let title: String
+
+    @Environment(\.appContainer) private var container
+    @Environment(AddMusicSelection.self) private var selection
+    @State private var songs: [DisplayableSong] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    var body: some View {
+        List {
+            if !songs.isEmpty {
+                Section {
+                    Button {
+                        selection.add(songs)
+                    } label: {
+                        Label("Add all (\(selection.addableCount(in: songs)))", systemImage: "plus.circle.fill")
+                    }
+                    .disabled(selection.addableCount(in: songs) == 0)
+                }
+                Section {
+                    ForEach(songs) { AddMusicSongRow(song: $0) }
+                }
+            } else {
+                AddMusicPhaseView(phase: phase, emptyText: "No songs")
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayModeInline()
+        .task(id: source) { await load() }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            switch source {
+            case let .album(id):
+                songs = (try await svc.album(id: id).song ?? []).map { DisplayableSong(from: $0) }
+            case let .artist(id):
+                songs = try await svc.fetchAllTracks(forArtistID: id)
+            case let .playlist(id):
+                songs = (try await svc.playlist(id: id).entry ?? []).map { DisplayableSong(from: $0) }
+            case .favorites:
+                songs = (try await svc.getStarred2().song ?? []).map { DisplayableSong(from: $0) }
+            }
+            phase = songs.isEmpty ? .empty : .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] song load failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicAlbumList: View {
+    @Environment(\.appContainer) private var container
+    @State private var albums: [AlbumID3] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    var body: some View {
+        List {
+            if albums.isEmpty {
+                AddMusicPhaseView(phase: phase, emptyText: "No albums")
+            } else {
+                ForEach(albums) { album in
+                    NavigationLink(value: AddMusicRoute.albumSongs(id: album.id, name: album.name)) {
+                        AddMusicCoverRow(coverArtId: album.coverArt ?? album.id,
+                                         title: album.name, subtitle: album.artist)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Albums")
+        .navigationBarTitleDisplayModeInline()
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            albums = try await svc.allAlbums()
+            phase = albums.isEmpty ? .empty : .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] album list failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private enum AddMusicRecentFeed: Hashable { case recentlyAdded, recentlyPlayed }
+
+private struct AddMusicSongShelf: View {
+    let feed: AddMusicRecentFeed
+    let title: LocalizedStringKey
+
+    @Environment(\.appContainer) private var container
+    @State private var pages: [[DisplayableSong]] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    private static let rowsPerPage = 4
+    private static let albumsToScan = 5
+    private static let songLimit = 24
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
+            Text(title)
+                .font(.minidiscShelfTitle)
+                .padding(.horizontal, MinidiscSpacing.l)
+            if pages.isEmpty {
+                AddMusicPhaseView(phase: phase, emptyText: "No songs")
+                    .padding(.horizontal, MinidiscSpacing.l)
+            } else {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    LazyHStack(alignment: .top, spacing: MinidiscSpacing.l) {
+                        ForEach(Array(pages.enumerated()), id: \.offset) { _, page in
+                            songPage(page)
+                        }
+                    }
+                    .scrollTargetLayout()
+                }
+                .contentMargins(.horizontal, MinidiscSpacing.l, for: .scrollContent)
+                .scrollTargetBehavior(.viewAligned)
+            }
+        }
+        .task { await load() }
+    }
+
+    private func songPage(_ songs: [DisplayableSong]) -> some View {
+        VStack(spacing: 0) {
+            ForEach(songs) { song in
+                AddMusicSongRow(song: song)
+                    .padding(.vertical, MinidiscSpacing.xs)
+                if song.id != songs.last?.id {
+                    Divider().padding(.leading, 68)
+                }
+            }
+        }
+        .containerRelativeFrame(.horizontal) { length, _ in
+            length - MinidiscSpacing.s
+        }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            let albums: [AlbumID3]
+            switch feed {
+            case .recentlyAdded:  albums = try await svc.recentlyAddedAlbums(size: Self.albumsToScan)
+            case .recentlyPlayed: albums = try await svc.recentlyPlayedAlbums(size: Self.albumsToScan)
+            }
+            var songs: [DisplayableSong] = []
+            for album in albums where songs.count < Self.songLimit {
+                let detail = try? await svc.album(id: album.id)
+                songs += (detail?.song ?? []).map { DisplayableSong(from: $0) }
+            }
+            songs = Array(songs.prefix(Self.songLimit))
+            pages = stride(from: 0, to: songs.count, by: Self.rowsPerPage).map { start in
+                Array(songs[start..<min(start + Self.rowsPerPage, songs.count)])
+            }
+            phase = pages.isEmpty ? .empty : .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] recent shelf failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicArtistList: View {
+    @Environment(\.appContainer) private var container
+    @State private var artists: [ArtistID3] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    var body: some View {
+        List {
+            if artists.isEmpty {
+                AddMusicPhaseView(phase: phase, emptyText: "No artists")
+            } else {
+                ForEach(artists) { artist in
+                    NavigationLink(value: AddMusicRoute.artistAlbums(id: artist.id, name: artist.name)) {
+                        AddMusicCoverRow(coverArtId: artist.coverArt ?? artist.id,
+                                         title: artist.name, subtitle: nil)
+                    }
+                }
+            }
+        }
+        .navigationTitle("Artists")
+        .navigationBarTitleDisplayModeInline()
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            artists = try await svc.artists().flatMap { $0.artist }
+            phase = artists.isEmpty ? .empty : .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] artist list failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicArtistAlbumList: View {
+    let artistId: String
+    let title: String
+
+    @Environment(\.appContainer) private var container
+    @Environment(AddMusicSelection.self) private var selection
+    @State private var albums: [AlbumID3] = []
+    @State private var allSongs: [DisplayableSong] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    var body: some View {
+        List {
+            if !allSongs.isEmpty {
+                Section {
+                    Button {
+                        selection.add(allSongs)
+                    } label: {
+                        Label("Add all songs (\(selection.addableCount(in: allSongs)))", systemImage: "plus.circle.fill")
+                    }
+                    .disabled(selection.addableCount(in: allSongs) == 0)
+                }
+            }
+            if albums.isEmpty {
+                AddMusicPhaseView(phase: phase, emptyText: "No albums")
+            } else {
+                Section {
+                    ForEach(albums) { album in
+                        NavigationLink(value: AddMusicRoute.albumSongs(id: album.id, name: album.name)) {
+                            AddMusicCoverRow(coverArtId: album.coverArt ?? album.id,
+                                             title: album.name, subtitle: album.year.map(String.init))
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle(title)
+        .navigationBarTitleDisplayModeInline()
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            albums = try await svc.artist(id: artistId).album ?? []
+            phase = albums.isEmpty ? .empty : .loaded
+            allSongs = (try? await svc.fetchAllTracks(forArtistID: artistId)) ?? []
+        } catch {
+            Logger.library.error("[ADD-MUSIC] artist albums failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicPlaylistList: View {
+    @Environment(\.appContainer) private var container
+    @State private var playlists: [Playlist] = []
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    var body: some View {
+        List {
+            if playlists.isEmpty {
+                AddMusicPhaseView(phase: phase, emptyText: "No playlists")
+            } else {
+                ForEach(playlists) { playlist in
+                    NavigationLink(value: AddMusicRoute.playlistSongs(id: playlist.id, name: playlist.name)) {
+                        AddMusicCoverRow(coverArtId: playlist.coverArt ?? playlist.id,
+                                         title: playlist.name,
+                                         subtitle: String(localized: "\(playlist.songCount) songs"))
+                    }
+                }
+            }
+        }
+        .navigationTitle("Playlists")
+        .navigationBarTitleDisplayModeInline()
+        .task { await load() }
+    }
+
+    private func load() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        phase = .loading
+        do {
+            playlists = try await svc.playlists()
+            phase = playlists.isEmpty ? .empty : .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] playlist list failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicDownloadsList: View {
+    @Environment(AddMusicSelection.self) private var selection
+    @Query(sort: \DownloadedTrack.title) private var tracks: [DownloadedTrack]
+
+    private var songs: [DisplayableSong] { tracks.map { DisplayableSong(from: $0) } }
+
+    var body: some View {
+        List {
+            if songs.isEmpty {
+                AddMusicPhaseView(phase: .empty, emptyText: "No downloads")
+            } else {
+                Section {
+                    Button {
+                        selection.add(songs)
+                    } label: {
+                        Label("Add all (\(selection.addableCount(in: songs)))", systemImage: "plus.circle.fill")
+                    }
+                    .disabled(selection.addableCount(in: songs) == 0)
+                }
+                Section {
+                    ForEach(songs) { AddMusicSongRow(song: $0) }
+                }
+            }
+        }
+        .navigationTitle("Downloads")
+        .navigationBarTitleDisplayModeInline()
+    }
+}
+
+private struct AddMusicSearchResults: View {
+    let query: String
+
+    @Environment(\.appContainer) private var container
+    @State private var result: SearchResult3?
+    @State private var phase: AddMusicLoadPhase = .loading
+
+    private var songs: [DisplayableSong] { (result?.song ?? []).map { DisplayableSong(from: $0) } }
+
+    var body: some View {
+        List {
+            if let result {
+                if let albums = result.album, !albums.isEmpty {
+                    Section("Albums") {
+                        ForEach(albums) { album in
+                            NavigationLink(value: AddMusicRoute.albumSongs(id: album.id, name: album.name)) {
+                                AddMusicCoverRow(coverArtId: album.coverArt ?? album.id,
+                                                 title: album.name, subtitle: album.artist)
+                            }
+                        }
+                    }
+                }
+                if let artists = result.artist, !artists.isEmpty {
+                    Section("Artists") {
+                        ForEach(artists) { artist in
+                            NavigationLink(value: AddMusicRoute.artistAlbums(id: artist.id, name: artist.name)) {
+                                AddMusicCoverRow(coverArtId: artist.coverArt ?? artist.id,
+                                                 title: artist.name, subtitle: nil)
+                            }
+                        }
+                    }
+                }
+                if !songs.isEmpty {
+                    Section("Songs") {
+                        ForEach(songs) { AddMusicSongRow(song: $0) }
+                    }
+                }
+                if (result.album?.isEmpty ?? true) && (result.artist?.isEmpty ?? true) && songs.isEmpty {
+                    AddMusicPhaseView(phase: .empty, emptyText: "No results")
+                }
+            } else {
+                AddMusicPhaseView(phase: phase, emptyText: "No results")
+            }
+        }
+        .task(id: query) { await search() }
+    }
+
+    private func search() async {
+        guard let svc = container?.libraryService else { phase = .failed; return }
+        try? await Task.sleep(for: .milliseconds(300))
+        guard !Task.isCancelled else { return }
+        phase = .loading
+        do {
+            result = try await svc.search(query)
+            phase = .loaded
+        } catch {
+            Logger.library.error("[ADD-MUSIC] search failed: \(error, privacy: .public)")
+            phase = .failed
+        }
+    }
+}
+
+private struct AddMusicCoverRow: View {
+    let coverArtId: String
+    let title: String
+    let subtitle: String?
+
+    var body: some View {
+        HStack(spacing: MinidiscSpacing.l) {
+            CoverArtView(id: coverArtId, size: 120, cornerRadius: MinidiscCornerRadius.standard)
+                .frame(width: 52, height: 52)
+                .minidiscCoverStyle(cornerRadius: MinidiscCornerRadius.standard)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.minidiscCellTitle).lineLimit(1)
+                if let subtitle, !subtitle.isEmpty {
+                    Text(subtitle).font(.minidiscCellSubtitle).foregroundStyle(.secondary).lineLimit(1)
+                }
+            }
+        }
+    }
+}
+
+private enum AddMusicLoadPhase { case loading, loaded, empty, failed }
+
+private struct AddMusicPhaseView: View {
+    let phase: AddMusicLoadPhase
+    let emptyText: String
+
+    var body: some View {
+        switch phase {
+        case .loading:
+            HStack { Spacer(); ProgressView(); Spacer() }
+                .listRowSeparator(.hidden)
+        case .empty, .loaded:
+            Text(emptyText)
+                .font(.minidiscCellSubtitle).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .listRowSeparator(.hidden)
+        case .failed:
+            Text("Couldn't load")
+                .font(.minidiscCellSubtitle).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .center)
+                .listRowSeparator(.hidden)
+        }
+    }
+}
+
+/// Reads the playlist before appending so retries preserve duplicates and intervening edits.
+@MainActor
+enum AddMusicCommitter {
+    @discardableResult
+    static func commit(
+        addedSongs: [DisplayableSong],
+        playlistId: String,
+        playlistName: String,
+        coverArtId: String?,
+        serverId: UUID,
+        existingTrackIds: [String],
+        currentComment: String,
+        container: AppContainer,
+        colorExtractor: DominantColorExtractor
+    ) async -> Bool {
+        guard !addedSongs.isEmpty else { return true }
+        guard container.serverState.activeServer?.id == serverId else { return false }
+        do {
+            let current = try await container.playlistService.getPlaylist(id: playlistId)
+            guard container.serverState.activeServer?.id == serverId else { return false }
+            let intent = PlaylistAppendIntent(songs: addedSongs, existingIDs: existingTrackIds)
+            let remaining = intent.remaining(after: current.entry?.map(\.id) ?? [])
+            if !remaining.isEmpty {
+                try await container.playlistService.addTracks(playlistId: playlistId, songs: remaining.map { $0.asSong() })
+            }
+            await deriveFirstTrackCoverIfNeeded(
+                wasEmpty: existingTrackIds.isEmpty, firstSong: addedSongs.first,
+                playlistId: playlistId, playlistName: playlistName, coverArtId: coverArtId,
+                serverId: serverId, container: container, colorExtractor: colorExtractor)
+            RecentPlaylistDestinations(serverID: serverId.uuidString).record(playlistId)
+            container.toastService.showConfirmation(String(localized: "\(addedSongs.count) songs added"),
+                subtitle: playlistName, coverArtId: coverArtId,
+                action: .navigateToPlaylist(id: playlistId, name: playlistName, coverArtId: coverArtId))
+            return true
+        } catch {
+            if !UserFacingError.isCancellation(error) {
+                container.toastService.showError(UserFacingError.from(error).displayMessage)
+            }
+            return false
+        }
+    }
+
+    /// Derives a gradient color only when an empty playlist gains its first tracks.
+    /// Shared by immediate appends and the edit sheet; photo covers are excluded.
+    static func deriveFirstTrackCoverIfNeeded(
+        wasEmpty: Bool,
+        firstSong: DisplayableSong?,
+        playlistId: String,
+        playlistName: String,
+        coverArtId: String?,
+        serverId: UUID,
+        container: AppContainer,
+        colorExtractor: DominantColorExtractor
+    ) async {
+        guard wasEmpty, let firstSong, firstSong.coverArtId != nil else { return }
+        let store = PlaylistCoverStore(modelContainer: container.modelContainer)
+        guard let choice = store.choice(playlistId: playlistId, serverId: serverId),
+              let spec = choice.spec else { return }
+        let derived = await PlaylistGradientResolver.resolve(
+            form: spec.shape,
+            firstTrackCoverArtId: firstSong.coverArtId,
+            artworkImageCache: container.artworkImageCache,
+            colorExtractor: colorExtractor
+        )
+        let manager = PlaylistCoverManager(
+            downloadService: container.downloadService,
+            artworkImageCache: container.artworkImageCache
+        )
+        _ = await manager.applyGradientCover(derived, playlistId: playlistId, title: playlistName, coverArtId: coverArtId)
+        // Preserve the existing user-pick flag so the cover-store overwrite guard never blocks the derived save.
+        store.save(derived, playlistId: playlistId, serverId: serverId, isUserPicked: choice.isUserPicked)
+    }
+}

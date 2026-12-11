@@ -1,0 +1,47 @@
+import Foundation
+import SwiftData
+
+@Model
+final class DownloadedPlaylist {
+    var id: UUID
+    var playlistId: String
+    var serverId: UUID
+    var name: String
+    var comment: String?
+    var tracksCount: Int
+    /// Total tracks in the playlist at the time of download request.
+    var totalTracksCount: Int
+    var downloadedAt: Date
+    var coverArtId: String?
+    /// Relative path (from Documents/app.minidisc/) to the cached cover art file.
+    var localCoverArtPath: String?
+    var songIds: [String] = []
+
+    var isComplete: Bool { tracksCount == totalTracksCount }
+
+    init(
+        id: UUID = UUID(),
+        playlistId: String,
+        serverId: UUID,
+        name: String,
+        comment: String? = nil,
+        tracksCount: Int,
+        totalTracksCount: Int,
+        downloadedAt: Date = Date(),
+        coverArtId: String? = nil,
+        localCoverArtPath: String? = nil,
+        songIds: [String] = []
+    ) {
+        self.id = id
+        self.playlistId = playlistId
+        self.serverId = serverId
+        self.name = name
+        self.comment = comment
+        self.tracksCount = tracksCount
+        self.totalTracksCount = totalTracksCount
+        self.downloadedAt = downloadedAt
+        self.coverArtId = coverArtId
+        self.localCoverArtPath = localCoverArtPath
+        self.songIds = songIds
+    }
+}

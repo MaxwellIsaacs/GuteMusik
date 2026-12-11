@@ -1,0 +1,38 @@
+import Foundation
+import SwiftSonic
+
+nonisolated enum AlbumSort: String, CaseIterable, Sendable {
+    case recentlyAdded
+    case releaseYear
+    case name
+
+    var label: String {
+        switch self {
+        case .recentlyAdded: return "Recently Added"
+        case .releaseYear: return "Release Year"
+        case .name: return "Name"
+        }
+    }
+
+    var systemImage: String {
+        switch self {
+        case .recentlyAdded: return "clock"
+        case .releaseYear: return "calendar"
+        case .name: return "textformat"
+        }
+    }
+
+    /// Orders an already-fetched album array. Missing fields (no `created`, no `year`) sort last.
+    func sorted(_ albums: [AlbumID3]) -> [AlbumID3] {
+        switch self {
+        case .recentlyAdded:
+            return albums.sorted { ($0.created ?? .distantPast) > ($1.created ?? .distantPast) }
+        case .releaseYear:
+            return albums.sorted { ($0.year ?? Int.min) > ($1.year ?? Int.min) }
+        case .name:
+            return albums.sorted { sortKey($0).localizedStandardCompare(sortKey($1)) == .orderedAscending }
+        }
+    }
+
+    private func sortKey(_ album: AlbumID3) -> String { album.sortName ?? album.name }
+}

@@ -1,0 +1,63 @@
+import SwiftUI
+import UIKit
+
+struct ImagePickerController: UIViewControllerRepresentable {
+    let sourceType: UIImagePickerController.SourceType
+    /// Disable built-in editing when the caller provides its own cropper.
+    var allowsEditing: Bool = true
+    let onPick: (UIImage) -> Void
+    let onCancel: () -> Void
+
+    init(
+        sourceType: UIImagePickerController.SourceType = .photoLibrary,
+        allowsEditing: Bool = true,
+        onPick: @escaping (UIImage) -> Void,
+        onCancel: @escaping () -> Void
+    ) {
+        self.sourceType = sourceType
+        self.allowsEditing = allowsEditing
+        self.onPick = onPick
+        self.onCancel = onCancel
+    }
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, onCancel: onCancel)
+    }
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = sourceType
+        picker.allowsEditing = allowsEditing
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: UIImagePickerController, context: Context) {}
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let onPick: (UIImage) -> Void
+        let onCancel: () -> Void
+
+        init(onPick: @escaping (UIImage) -> Void, onCancel: @escaping () -> Void) {
+            self.onPick = onPick
+            self.onCancel = onCancel
+        }
+
+        func imagePickerController(
+            _ picker: UIImagePickerController,
+            didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]
+        ) {
+            if let edited = info[.editedImage] as? UIImage {
+                onPick(edited)
+            } else if let original = info[.originalImage] as? UIImage {
+                onPick(original)
+            }
+            picker.dismiss(animated: true)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) {
+            onCancel()
+            picker.dismiss(animated: true)
+        }
+    }
+}
