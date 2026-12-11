@@ -20,14 +20,19 @@ Needs macOS with Xcode 26 and [rustup](https://rustup.rs).
    ios/GuteMusikEngine/build-xcframework.sh
    ```
 
-2. Open `ios/App/Minidisc.xcodeproj`. Once only: File > Add Package Dependencies >
-   Add Local, pick `ios/GuteMusikEngine`, and add the `GuteMusikEngine` library to the
-   Minidisc app target.
+2. Open `ios/App/Minidisc.xcodeproj`. The project already links `ios/GuteMusikEngine` as a
+   local package, so step 1 has to have run first.
 3. Pick your team under Signing & Capabilities and run.
 
-Without step 2 the app still builds and plays with Minidisc's own engine. With the package
-linked, the Rust engine is the default; set `MINIDISC_AUDIO_ENGINE=streaming` (or
+The Rust engine is the default; set `MINIDISC_AUDIO_ENGINE=streaming` (or
 `avplayer`) in the scheme's environment to compare.
+
+## Without a Mac
+
+The `iOS` GitHub Actions workflow builds an unsigned `GuteMusik-unsigned.ipa` on every push
+to the `ios` branch (or on demand). Download it from the run's artifacts and install it with
+[Impactor](https://github.com/khcrysalis/impactor) over the phone's cable; with a free Apple ID
+the install lasts 7 days.
 
 ## What the Rust engine does and doesn't do on iOS yet
 

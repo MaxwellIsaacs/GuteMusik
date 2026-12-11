@@ -9,6 +9,7 @@
 /* Begin PBXBuildFile section */
 		8785D13D3012A3A500208269 /* AppIcon.icon in Resources */ = {isa = PBXBuildFile; fileRef = 8785D13C3012A3A500208269 /* AppIcon.icon */; };
 		A57100013000000000000001 /* AudioStreaming in Frameworks */ = {isa = PBXBuildFile; productRef = A57100013000000000000002 /* AudioStreaming */; };
+		6E0E00000000000000000001 /* GuteMusikEngine in Frameworks */ = {isa = PBXBuildFile; productRef = 6E0E00000000000000000002 /* GuteMusikEngine */; };
 		DBA4A77D2F9BE3C8008BC5A9 /* SwiftSonic in Frameworks */ = {isa = PBXBuildFile; productRef = DBA4A77C2F9BE3C8008BC5A9 /* SwiftSonic */; };
 /* End PBXBuildFile section */
 
@@ -74,6 +75,7 @@
 			files = (
 				DBA4A77D2F9BE3C8008BC5A9 /* SwiftSonic in Frameworks */,
 				A57100013000000000000001 /* AudioStreaming in Frameworks */,
+				6E0E00000000000000000001 /* GuteMusikEngine in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -137,6 +139,7 @@
 			packageProductDependencies = (
 				DBA4A77C2F9BE3C8008BC5A9 /* SwiftSonic */,
 				A57100013000000000000002 /* AudioStreaming */,
+				6E0E00000000000000000002 /* GuteMusikEngine */,
 			);
 			productName = Minidisc;
 			productReference = DBA4A7512F9BBFCB008BC5A9 /* Minidisc.app */;
@@ -231,6 +234,7 @@
 			packageReferences = (
 				DBA4A77B2F9BE3C8008BC5A9 /* XCRemoteSwiftPackageReference "swiftsonic" */,
 				A57100013000000000000003 /* XCRemoteSwiftPackageReference "AudioStreaming" */,
+				6E0E00000000000000000003 /* XCLocalSwiftPackageReference "../GuteMusikEngine" */,
 			);
 			preferredProjectObjectVersion = 77;
 			productRefGroup = DBA4A7522F9BBFCB008BC5A9 /* Products */;
@@ -688,6 +692,13 @@
 		};
 /* End XCConfigurationList section */
 
+/* Begin XCLocalSwiftPackageReference section */
+		6E0E00000000000000000003 /* XCLocalSwiftPackageReference "../GuteMusikEngine" */ = {
+			isa = XCLocalSwiftPackageReference;
+			relativePath = ../GuteMusikEngine;
+		};
+/* End XCLocalSwiftPackageReference section */
+
 /* Begin XCRemoteSwiftPackageReference section */
 		A57100013000000000000003 /* XCRemoteSwiftPackageReference "AudioStreaming" */ = {
 			isa = XCRemoteSwiftPackageReference;
@@ -717,6 +728,10 @@
 			isa = XCSwiftPackageProductDependency;
 			package = DBA4A77B2F9BE3C8008BC5A9 /* XCRemoteSwiftPackageReference "swiftsonic" */;
 			productName = SwiftSonic;
+		};
+		6E0E00000000000000000002 /* GuteMusikEngine */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = GuteMusikEngine;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};
