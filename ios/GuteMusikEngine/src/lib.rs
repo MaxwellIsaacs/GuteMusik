@@ -14,6 +14,9 @@ use erggoed_audio_engine::state::TrackInfo;
 
 uniffi::setup_scaffolding!("gutemusik_engine");
 
+mod spotify;
+pub use spotify::{SpotifyClient, SpotifyLogin, SpotifyStatus, SpotifyTrack};
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum EngineError {
     #[error("{message}")]

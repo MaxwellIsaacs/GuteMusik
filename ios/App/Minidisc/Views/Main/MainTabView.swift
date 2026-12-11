@@ -39,6 +39,12 @@ struct MainTabView: View {
             .onChange(of: hasTrack) { _, hasTrack in
                 if !hasTrack { playerPresentation.reset() }
             }
+            #if canImport(GuteMusikEngine)
+            .onChange(of: container?.playerState.wantsPlayback == true) { _, playing in
+                // One player at a time: Navidrome starting pauses Spotify.
+                if playing { SpotifyService.shared.pause() }
+            }
+            #endif
             .sheet(item: $playlistAddition.request) { request in
                 AddToPlaylistSheet(request: request)
             }
@@ -77,6 +83,14 @@ struct MainTabView: View {
                     }
                 }
             }
+
+            #if canImport(GuteMusikEngine)
+            Tab("Spotify", systemImage: "dot.radiowaves.left.and.right", value: AppTab.spotify) {
+                NavigationStack {
+                    SpotifyView()
+                }
+            }
+            #endif
 
             // Bare `Tab(value:role:)`: the search role renders its own detached button, glyph and
             // label. Passing a title and systemImage here draws a second glyph over the system's.
@@ -154,6 +168,7 @@ struct MainTabView: View {
                 case .library: libraryPath.append(album)
                 case .search: searchPath.append(album)
                 case .lidarr: break // Lidarr resolves to Home before reaching this point.
+                case .spotify: break // Spotify tracks have no Navidrome albums.
                 }
             }
         }

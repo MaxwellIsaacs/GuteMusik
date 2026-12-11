@@ -22,7 +22,7 @@ nonisolated struct PlayerAlbumDestination: Hashable, Sendable {
 /// Presentation bookkeeping only; the existing navigation paths still own the back stacks.
 @MainActor
 final class PlayerAlbumNavigation {
-    enum Tab: String, Hashable, CaseIterable { case home, discover, library, lidarr, search }
+    enum Tab: String, Hashable, CaseIterable { case home, discover, library, lidarr, spotify, search }
     enum Action: Equatable { case reveal(Tab), push(Tab) }
 
     private struct VisibleAlbum {
