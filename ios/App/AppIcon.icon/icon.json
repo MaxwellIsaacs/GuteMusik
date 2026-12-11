@@ -1,13 +1,13 @@
 {
   "fill" : {
-    "automatic-gradient" : "srgb:0.90980,0.25882,0.05490,1.00000"
+    "automatic-gradient" : "srgb:0.10000,0.10000,0.11000,1.00000"
   },
   "groups" : [
     {
       "layers" : [
         {
-          "image-name" : "svgviewer-output(10).svg",
-          "name" : "svgviewer-output(10)"
+          "image-name" : "logo.png",
+          "name" : "logo"
         }
       ],
       "shadow" : {
