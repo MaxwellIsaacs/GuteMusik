@@ -200,10 +200,22 @@ final class AppContainer {
         let lb = ListenBrainzService(client: lbClient, keychain: keychain)
         listenBrainzService = lb
 
-        // Allows selecting AVPlayer for playback diagnostics.
-        let audioEngine: AudioEngine = ProcessInfo.processInfo.environment["MINIDISC_AUDIO_ENGINE"] == "avplayer"
-            ? AVPlayerEngine(diagnostics: playbackDiagnostics)
-            : AudioStreamingEngine(diagnostics: playbackDiagnostics)
+        // GuteMusik's Rust engine plays by default once the GuteMusikEngine package is linked
+        // (see ios/README.md). MINIDISC_AUDIO_ENGINE=avplayer or =streaming picks Minidisc's own.
+        let engineChoice = ProcessInfo.processInfo.environment["MINIDISC_AUDIO_ENGINE"]
+        let audioEngine: AudioEngine
+        switch engineChoice {
+        case "avplayer":
+            audioEngine = AVPlayerEngine(diagnostics: playbackDiagnostics)
+        case "streaming":
+            audioEngine = AudioStreamingEngine(diagnostics: playbackDiagnostics)
+        default:
+            #if canImport(GuteMusikEngine)
+            audioEngine = RustAudioEngine()
+            #else
+            audioEngine = AudioStreamingEngine(diagnostics: playbackDiagnostics)
+            #endif
+        }
         let player = PlayerService(
             state: playerState,
             mediaResolver: resolver,
