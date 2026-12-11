@@ -7,7 +7,7 @@ edition = "2021"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 log = "0.4"
-tauri = { version = "2.10.0", features = [] }
+tauri = { version = "2.10.0", features = [], optional = true }
 parking_lot = "0.12"
 crossbeam-channel = "0.5"
 rodio = { version = "0.19", default-features = false, features = ["symphonia-all"] }
@@ -15,3 +15,9 @@ symphonia = { version = "0.5", features = ["all"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 bytes = "1.5"
 ebur128 = "0.1"
+
+[features]
+# The desktop app talks to the engine through Tauri. Other hosts (the iOS app)
+# build with default-features = false and implement `events::EngineHost`.
+default = ["tauri"]
+tauri = ["dep:tauri"]

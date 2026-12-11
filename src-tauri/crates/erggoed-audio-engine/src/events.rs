@@ -1,5 +1,5 @@
 use serde::Serialize;
-use tauri::Emitter;
+use std::path::PathBuf;
 
 use crate::state::{AudioState, TrackInfo};
 
@@ -40,25 +40,39 @@ pub struct TrackEndedEvent {
     pub track_id: String,
 }
 
-pub fn emit_state_update(app: &tauri::AppHandle, state: &AudioState) {
-    let event: AudioStateEvent = state.into();
-    let _ = app.emit("audio:state", event);
+/// Where the engine reports to. The desktop app passes its Tauri `AppHandle`
+/// (see `TauriHost`); the iOS app implements this over UniFFI. Called from the
+/// audio thread, so implementations must not block.
+pub trait EngineHost: Send + Sync + 'static {
+    fn state_changed(&self, event: AudioStateEvent);
+    fn track_changed(&self, track: TrackInfo);
+    fn track_ended(&self, track_id: String);
+    /// Directory for the loudness cache, if the host has one.
+    fn cache_dir(&self) -> Option<PathBuf>;
 }
 
-pub fn emit_track_changed(app: &tauri::AppHandle, track: &TrackInfo) {
-    let _ = app.emit(
-        "audio:track-changed",
-        TrackChangedEvent {
-            track: track.clone(),
-        },
-    );
-}
+#[cfg(feature = "tauri")]
+pub struct TauriHost(pub tauri::AppHandle);
 
-pub fn emit_track_ended(app: &tauri::AppHandle, track_id: &str) {
-    let _ = app.emit(
-        "audio:track-ended",
-        TrackEndedEvent {
-            track_id: track_id.to_string(),
-        },
-    );
+#[cfg(feature = "tauri")]
+impl EngineHost for TauriHost {
+    fn state_changed(&self, event: AudioStateEvent) {
+        use tauri::Emitter;
+        let _ = self.0.emit("audio:state", event);
+    }
+
+    fn track_changed(&self, track: TrackInfo) {
+        use tauri::Emitter;
+        let _ = self.0.emit("audio:track-changed", TrackChangedEvent { track });
+    }
+
+    fn track_ended(&self, track_id: String) {
+        use tauri::Emitter;
+        let _ = self.0.emit("audio:track-ended", TrackEndedEvent { track_id });
+    }
+
+    fn cache_dir(&self) -> Option<PathBuf> {
+        use tauri::Manager;
+        self.0.path().app_cache_dir().ok()
+    }
 }

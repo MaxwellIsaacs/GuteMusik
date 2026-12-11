@@ -1,7 +1,7 @@
 //! Audio engine implementation using Rodio.
 //!
 //! Architecture:
-//! - `AudioEngineHandle`: Tauri-managed handle (Send + Sync) that sends commands to audio thread
+//! - `AudioEngineHandle`: host-agnostic handle (Tauri state on desktop, UniFFI on iOS) (Send + Sync) that sends commands to audio thread
 //! - `AudioThread`: Dedicated thread that owns the audio output and processes commands
 //! - Uses crossbeam channels for thread-safe command passing
 //! - SharedState (Arc<RwLock<AudioState>>) for reading state from any thread
@@ -13,10 +13,9 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crossbeam_channel::{bounded, Receiver, Sender};
-use tauri::Manager;
 use rodio::{Decoder, OutputStream, Sink};
 
-use crate::events;
+use crate::events::{self, EngineHost};
 use crate::loudness::{self, LoudnessCache};
 use crate::source::TrackSource;
 use crate::stream::StreamBuffer;
@@ -69,7 +68,13 @@ pub struct AudioEngineHandle {
 
 impl AudioEngineHandle {
     /// Create a new audio engine and spawn the audio thread.
+    #[cfg(feature = "tauri")]
     pub fn new(app_handle: tauri::AppHandle, thread_name: &str) -> Result<Self, String> {
+        Self::with_host(Arc::new(events::TauriHost(app_handle)), thread_name)
+    }
+
+    /// Create the engine for any host (the iOS app uses this through UniFFI).
+    pub fn with_host(host: Arc<dyn EngineHost>, thread_name: &str) -> Result<Self, String> {
         let (cmd_tx, cmd_rx) = bounded::<AudioCommand>(32);
         let state = create_shared_state();
 
@@ -80,7 +85,7 @@ impl AudioEngineHandle {
         thread::Builder::new()
             .name(thread_name_owned.into())
             .spawn(move || {
-                AudioThread::run(cmd_rx, loopback, state_clone, app_handle);
+                AudioThread::run(cmd_rx, loopback, state_clone, host);
             })
             .map_err(|e| format!("Failed to spawn audio thread: {}", e))?;
 
@@ -229,7 +234,7 @@ struct AudioThread {
     /// Since when the output has had nothing loaded (for the idle release).
     idle_since: Option<Instant>,
     state: SharedState,
-    app_handle: tauri::AppHandle,
+    host: Arc<dyn EngineHost>,
     position: PositionTracker,
     /// Track ID of currently playing track (for track-end events)
     current_track_id: Option<String>,
@@ -254,16 +259,16 @@ impl AudioThread {
         cmd_rx: Receiver<AudioCommand>,
         loopback: Sender<AudioCommand>,
         state: SharedState,
-        app_handle: tauri::AppHandle,
+        host: Arc<dyn EngineHost>,
     ) {
         log::info!("Audio thread started");
-        let cache_path = app_handle.path().app_cache_dir().ok().map(|d| d.join("loudness.json"));
+        let cache_path = host.cache_dir().map(|d| d.join("loudness.json"));
 
         let mut thread = Self {
             output: None,
             idle_since: None,
             state,
-            app_handle,
+            host,
             position: PositionTracker::new(),
             current_track_id: None,
             last_state_emit: Instant::now(),
@@ -340,7 +345,7 @@ impl AudioThread {
 
         // Emit track ended event
         if let Some(track_id) = self.current_track_id.take() {
-            events::emit_track_ended(&self.app_handle, &track_id);
+            self.host.track_ended(track_id);
         }
 
         // Reset state
@@ -465,7 +470,7 @@ impl AudioThread {
                     state.position_secs = 0.0;
                 }
                 self.emit_state();
-                events::emit_track_changed(&self.app_handle, &track);
+                self.host.track_changed(track.clone());
                 log::debug!("Playback started");
             }
             Err(e) => {
@@ -709,7 +714,7 @@ impl AudioThread {
 
     /// Emit current state to frontend
     fn emit_state(&self) {
-        let state = self.state.read();
-        events::emit_state_update(&self.app_handle, &state);
+        let event: events::AudioStateEvent = (&*self.state.read()).into();
+        self.host.state_changed(event);
     }
 }
