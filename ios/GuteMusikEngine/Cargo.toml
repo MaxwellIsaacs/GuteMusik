@@ -33,3 +33,9 @@ base64 = "0.22"
 lto = true
 codegen-units = 1
 opt-level = 3
+
+# sysinfo 0.36.1 (pulled in by librespot-core) calls a libc function that libc
+# only declares for macOS, so it fails to build for iOS. The vendored copy
+# skips that one call on iOS.
+[patch.crates-io]
+sysinfo = { path = "vendor/sysinfo" }
