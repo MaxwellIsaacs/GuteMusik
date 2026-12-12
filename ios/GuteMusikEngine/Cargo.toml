@@ -31,6 +31,10 @@ base64 = "0.22"
 rand = "0.8"
 url = "2"
 
+# Rust and librespot logs go to the iPhone's system log (Console / idevicesyslog).
+[target.'cfg(target_vendor = "apple")'.dependencies]
+oslog = "0.2"
+
 [profile.release]
 lto = true
 codegen-units = 1

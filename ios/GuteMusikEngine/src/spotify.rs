@@ -354,8 +354,10 @@ async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), Engine
         .await
         .map_err(|e| err(format!("Spotify connect failed: {e}")))?;
 
+    log::info!("spotify session connected as {}", session.username());
     let mixer = Arc::new(SoftMixer::open(MixerConfig::default()).map_err(|e| err(e.to_string()))?);
     let backend = audio_backend::find(None).ok_or_else(|| err("no audio output"))?;
+    log::info!("spotify audio backend: {:?}", audio_backend::BACKENDS.first().map(|b| b.0));
     let config = PlayerConfig {
         bitrate: Bitrate::Bitrate320,
         position_update_interval: Some(Duration::from_millis(1000)),
@@ -425,6 +427,7 @@ fn spawn_event_loop(shared: Arc<Shared>, mut events: PlayerEventChannel, generat
                                 play.is_loading = true;
                             }
                             Err(e) => {
+                                log::error!("spotify reconnect after unavailable track failed: {e}");
                                 play.is_loading = false;
                                 play.error = Some(format!("{PLAY_FAILED}: {e}"));
                             }
@@ -433,6 +436,7 @@ fn spawn_event_loop(shared: Arc<Shared>, mut events: PlayerEventChannel, generat
                         // The old loop's generation is gone; the new session has its own loop.
                         break;
                     }
+                    log::error!("spotify track unavailable after reconnect: {track_id:?}");
                     play.is_loading = false;
                     play.error = Some(PLAY_FAILED.to_string());
                 }
@@ -473,6 +477,12 @@ impl SpotifyClient {
     /// `data_dir` keeps the two refresh tokens (pass Application Support).
     #[uniffi::constructor]
     pub fn new(listener: Arc<dyn SpotifyListener>, data_dir: String) -> Result<Arc<Self>, EngineError> {
+        #[cfg(target_vendor = "apple")]
+        {
+            let _ = oslog::OsLogger::new("app.gutemusik.engine")
+                .level_filter(log::LevelFilter::Info)
+                .init();
+        }
         let dir = PathBuf::from(data_dir).join("spotify");
         std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
         let rt = tokio::runtime::Builder::new_multi_thread()
@@ -650,6 +660,7 @@ impl SpotifyClient {
     /// arrive through the listener.
     pub fn play(&self, track_id: String, uri: String, duration_secs: f64) -> Result<(), EngineError> {
         let parsed = SpotifyUri::from_uri(&uri).map_err(|e| err(e.to_string()))?;
+        let uri = uri.clone();
         let shared = self.shared.clone();
         self.rt.spawn(async move {
             let mut play = shared.play.lock().await;
@@ -668,12 +679,14 @@ impl SpotifyClient {
                 play.retried = true;
                 drop_live(&mut play);
                 if let Err(e) = ensure_live(&shared, &mut play).await {
+                    log::error!("spotify session failed twice: {e}");
                     play.is_loading = false;
                     play.error = Some(format!("{PLAY_FAILED}: {e}"));
                     shared.emit(&mut play);
                     return;
                 }
             }
+            log::info!("spotify loading {uri}");
             if let Some(live) = &play.live {
                 live.player.load(parsed, true, 0);
             }

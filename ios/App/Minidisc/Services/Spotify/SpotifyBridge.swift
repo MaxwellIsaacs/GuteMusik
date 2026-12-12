@@ -1,6 +1,7 @@
 #if canImport(GuteMusikEngine)
 import Foundation
 import GuteMusikEngine
+import OSLog
 
 /// The one Rust Spotify client (`ios/GuteMusikEngine/src/spotify.rs`), shared by
 /// `RustAudioEngine` for playback and `SpotifyService` for login and the Web API.
@@ -18,6 +19,10 @@ nonisolated final class SpotifyBridge: @unchecked Sendable {
     private(set) var client: SpotifyClient?
     private(set) var startupError: String?
     private var stateHandler: (@Sendable (EngineState) -> Void)?
+    private var storedLastPlaybackError: String?
+
+    /// The last playback error librespot reported, for the player's error toast.
+    var lastPlaybackError: String? { lock.withLock { storedLastPlaybackError } }
     private var endHandler: (@Sendable (String) -> Void)?
 
     private init() {
@@ -41,6 +46,10 @@ nonisolated final class SpotifyBridge: @unchecked Sendable {
     }
 
     private func forward(state: EngineState) {
+        if let error = state.error {
+            Logger.spotify.error("playback error: \(error, privacy: .public)")
+            lock.withLock { storedLastPlaybackError = error }
+        }
         lock.withLock { stateHandler }?(state)
     }
 

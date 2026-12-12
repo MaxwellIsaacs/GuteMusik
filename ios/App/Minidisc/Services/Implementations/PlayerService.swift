@@ -4140,7 +4140,20 @@ actor PlayerService: PlayerServiceProtocol {
                 requireStall: false
             )
         } else {
+            #if canImport(GuteMusikEngine)
+            // Spotify failures aren't server failures: show librespot's own reason.
+            if await MainActor.run(body: { state.currentTrack?.isSpotify == true }) {
+                let message = SpotifyBridge.shared.lastPlaybackError ?? "Spotify couldn't play this track"
+                await MainActor.run {
+                    state.playbackState = .error(.audioSystemUnavailable)
+                    toastService.showError(message)
+                }
+            } else {
+                await MainActor.run { state.playbackState = .error(.timeout) }
+            }
+            #else
             await MainActor.run { state.playbackState = .error(.timeout) }
+            #endif
             playbackDiagnostics.record(.playbackStateChanged(.error))
             await pushPositionSnapshot(rate: 0)
         }
