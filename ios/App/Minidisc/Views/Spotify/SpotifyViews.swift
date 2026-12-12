@@ -18,15 +18,15 @@ struct SpotifyDestinationView: View {
         case .home:
             SpotifyHomeView()
         case .liked:
-            SpotifyTracksView(title: "Liked Songs", coverArtId: nil, systemImage: "heart.fill") {
+            SpotifyTracksView(title: "Liked Songs", coverArtId: nil, systemImage: "heart.fill", cacheKey: "liked") {
                 try await SpotifyService.shared.likedSongs()
             }
         case .playlist(let id, let name, let coverArtId):
-            SpotifyTracksView(title: name, coverArtId: coverArtId, systemImage: "music.note.list") {
+            SpotifyTracksView(title: name, coverArtId: coverArtId, systemImage: "music.note.list", cacheKey: "playlist.\(id)") {
                 try await SpotifyService.shared.playlistSongs(id: id)
             }
         case .album(let id, let name, let coverArtId):
-            SpotifyTracksView(title: name, coverArtId: coverArtId, systemImage: "square.stack") {
+            SpotifyTracksView(title: name, coverArtId: coverArtId, systemImage: "square.stack", cacheKey: "album.\(id)") {
                 try await SpotifyService.shared.albumSongs(id: id)
             }
         }
@@ -138,7 +138,7 @@ struct SpotifyHomeView: View {
         }
         .listStyle(.insetGrouped)
         .searchable(text: $query, prompt: "Search Spotify")
-        .task { if playlists.isEmpty && albums.isEmpty { await load() } }
+        .task { await load() }
         .refreshable { await load() }
         .task(id: query) { await search() }
         .toolbar {
@@ -187,12 +187,20 @@ struct SpotifyHomeView: View {
     }
 
     private func load() async {
+        let cache = SpotifyListCache.shared
+        if playlists.isEmpty, albums.isEmpty,
+           let p = cache.value("home.playlists", as: [SpotifyPlaylist].self),
+           let a = cache.value("home.albums", as: [SpotifyAlbum].self) {
+            (playlists, albums) = (p, a)
+        }
         isLoading = true
         defer { isLoading = false }
         do {
             async let p = spotify.playlists()
             async let a = spotify.savedAlbums()
             (playlists, albums) = try await (p, a)
+            cache.store(playlists, for: "home.playlists")
+            cache.store(albums, for: "home.albums")
             loadError = nil
         } catch {
             loadError = SpotifyBridge.message(error)
@@ -234,6 +242,8 @@ struct SpotifyTracksView: View {
     let title: String
     let coverArtId: String?
     let systemImage: String
+    /// Key for `SpotifyListCache`, so a reopened list shows at once.
+    let cacheKey: String
     let load: @Sendable () async throws -> [DisplayableSong]
 
     @Environment(\.appContainer) private var container
@@ -261,7 +271,12 @@ struct SpotifyTracksView: View {
         .minidiscContentWidth()
         .navigationTitle(title)
         .toolbarTitleDisplayMode(.inline)
-        .task { if songs.isEmpty { await reload() } }
+        .task {
+            if songs.isEmpty, let cached = SpotifyListCache.shared.value(cacheKey, as: [DisplayableSong].self) {
+                songs = cached
+            }
+            await reload()
+        }
     }
 
     private var list: some View {
@@ -311,6 +326,7 @@ struct SpotifyTracksView: View {
         defer { isLoading = false }
         do {
             songs = try await load()
+            SpotifyListCache.shared.store(songs, for: cacheKey)
             error = nil
         } catch {
             self.error = SpotifyBridge.message(error)

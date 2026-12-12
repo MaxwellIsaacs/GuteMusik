@@ -62,6 +62,11 @@ const TOKEN_MARGIN: Duration = Duration::from_secs(60);
 // Retry-After we sleep for. Config policy, not observed Spotify numbers.
 const MAX_429_RETRIES: u32 = 2;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+// policy: a load with no Playing event after this long is treated as stuck on a
+// dead session, and gets one reconnect-and-reload. Basis: the slowest healthy
+// cold start seen on the phone over cellular was ~6 s (2026-12-12 syslog:
+// reconnect 2.0 s + metadata 2.0 s + first audio 1.8 s); twice that leaves room.
+const LOAD_STALL: Duration = Duration::from_secs(12);
 const PLAY_FAILED: &str = "Spotify could not play this track";
 const LOGIN_PAGE: &str = "<!doctype html><html><head><meta name=viewport content=\"width=device-width\"></head><body style=\"font-family:-apple-system,sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh;text-align:center\"><h2>GuteMusik is connected to Spotify.</h2></body></html>";
 
@@ -164,6 +169,8 @@ struct Play {
     /// The current track already got its one reconnect-and-reload.
     retried: bool,
     generation: u64,
+    /// Bumped per `play`, so a stall watchdog only acts on its own load.
+    load_seq: u64,
 }
 
 impl Play {
@@ -344,6 +351,60 @@ fn apply_volume(play: &Play) {
     }
 }
 
+/// Fetches the client token, the spclient address and the login5 token in the
+/// background. A track load needs all three, and on the phone they cost ~2 s
+/// when the first load has to fetch them itself.
+fn prime(session: &Session) {
+    let session = session.clone();
+    tokio::spawn(async move {
+        let started = Instant::now();
+        let sp = session.spclient();
+        let (token, base, login5) = tokio::join!(sp.client_token(), sp.base_url(), session.login5().auth_token());
+        if let Err(e) = token.as_ref().map(|_| ()).and(base.as_ref().map(|_| ())).and(login5.as_ref().map(|_| ())) {
+            log::warn!("spotify priming failed: {e}");
+        } else {
+            log::info!("spotify session primed in {} ms", started.elapsed().as_millis());
+        }
+    });
+}
+
+/// Drops the session, opens a new one and loads the current track again.
+async fn reconnect_and_reload(shared: &Arc<Shared>, play: &mut Play) {
+    play.retried = true;
+    play.anchor = None;
+    play.is_playing = false;
+    drop_live(play);
+    match ensure_live(shared, play).await {
+        Ok(()) => {
+            if let (Some(live), Some(uri)) = (&play.live, play.uri.clone()) {
+                live.player.load(uri, true, 0);
+            }
+            play.is_loading = true;
+        }
+        Err(e) => {
+            log::error!("spotify reconnect failed: {e}");
+            play.is_loading = false;
+            play.error = Some(format!("{PLAY_FAILED}: {e}"));
+        }
+    }
+    shared.emit(play);
+}
+
+/// After `LOAD_STALL`, reconnects and reloads once if load `seq` still hasn't
+/// started. A session that died while the app was suspended isn't always
+/// marked invalid, and a load on it can hang for a minute.
+fn spawn_stall_watchdog(shared: Arc<Shared>, seq: u64) {
+    tokio::spawn(async move {
+        tokio::time::sleep(LOAD_STALL).await;
+        let mut play = shared.play.lock().await;
+        if play.load_seq != seq || !play.is_loading || play.is_playing || play.retried {
+            return;
+        }
+        log::warn!("spotify load stalled for {} s, reconnecting and retrying once", LOAD_STALL.as_secs());
+        reconnect_and_reload(&shared, &mut play).await;
+    });
+}
+
 async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), EngineError> {
     if let Some(live) = &play.live {
         if !live.session.is_invalid() {
@@ -367,6 +428,7 @@ async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), Engine
         .map_err(|e| err(format!("Spotify connect failed: {e}")))?;
 
     log::info!("spotify session connected as {}", session.username());
+    prime(&session);
     let mixer = Arc::new(SoftMixer::open(MixerConfig::default()).map_err(|e| err(e.to_string()))?);
     let backend = audio_backend::find(None).ok_or_else(|| err("no audio output"))?;
     log::info!("spotify audio backend: {:?}", audio_backend::BACKENDS.first().map(|b| b.0));
@@ -430,23 +492,8 @@ fn spawn_event_loop(shared: Arc<Shared>, mut events: PlayerEventChannel, generat
                     play.is_playing = false;
                     if !play.retried {
                         // Usually a stale session: reconnect and reload once.
-                        play.retried = true;
                         log::warn!("spotify load failed, reconnecting and retrying once");
-                        drop_live(&mut play);
-                        match ensure_live(&shared, &mut play).await {
-                            Ok(()) => {
-                                if let Some(live) = &play.live {
-                                    live.player.load(track_id, true, 0);
-                                }
-                                play.is_loading = true;
-                            }
-                            Err(e) => {
-                                log::error!("spotify reconnect after unavailable track failed: {e}");
-                                play.is_loading = false;
-                                play.error = Some(format!("{PLAY_FAILED}: {e}"));
-                            }
-                        }
-                        shared.emit(&mut play);
+                        reconnect_and_reload(&shared, &mut play).await;
                         // The old loop's generation is gone; the new session has its own loop.
                         break;
                     }
@@ -687,6 +734,8 @@ impl SpotifyClient {
             play.is_loading = true;
             play.error = None;
             play.retried = false;
+            play.load_seq += 1;
+            let seq = play.load_seq;
             shared.emit(&mut play);
             if let Err(first) = ensure_live(&shared, &mut play).await {
                 log::warn!("spotify session unusable ({first}), reconnecting once");
@@ -704,8 +753,31 @@ impl SpotifyClient {
             if let Some(live) = &play.live {
                 live.player.load(parsed, true, 0);
             }
+            spawn_stall_watchdog(shared.clone(), seq);
         });
         Ok(())
+    }
+
+    /// Call when the app comes back to the foreground. iOS kills the access-point
+    /// connection while the app is suspended, so unless something is playing,
+    /// open a fresh session now (and refresh the token) instead of on the next tap.
+    pub fn refresh_session(&self) {
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            if play.is_playing || play.is_loading {
+                return;
+            }
+            drop_live(&mut play);
+            if let Err(e) = ensure_live(&shared, &mut play).await {
+                log::warn!("spotify foreground reconnect failed: {e}");
+                return;
+            }
+            // A paused track goes back in, paused at its position, so resume works.
+            if let (Some(live), Some(uri)) = (&play.live, play.uri.clone()) {
+                live.player.load(uri, false, (play.position * 1000.0) as u32);
+            }
+        });
     }
 
     /// Opens the streaming session early so the first play starts faster.

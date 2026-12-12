@@ -26,12 +26,22 @@ final class SpotifyService {
     // policy: largest list loaded in one go (liked songs, playlists). Config policy for
     // a phone list, not a Spotify limit.
     nonisolated static let maxItems = 2000
+    // policy: Web API pages fetched at once for one list. Config policy: enough to
+    // hide cellular round trips, few enough to stay clear of Spotify's rate limit
+    // (429s are retried in the engine).
+    nonisolated static let pageConcurrency = 6
     // Same as the desktop app's search (services/library/spotifySource.ts).
     nonisolated static let searchLimit = 10
 
     private init() {
         isLoggedIn = SpotifyBridge.shared.client?.isLoggedIn() ?? false
         if isLoggedIn { SpotifyBridge.shared.client?.warmUp() }
+    }
+
+    /// The app came back to the foreground: reopen the playback session that iOS
+    /// dropped while the app was suspended (no-op while something is playing).
+    func refreshPlaybackSession() {
+        if isLoggedIn { SpotifyBridge.shared.client?.refreshSession() }
     }
 
     // MARK: Login
@@ -93,6 +103,7 @@ final class SpotifyService {
 
     func logout() {
         SpotifyBridge.shared.client?.logout()
+        SpotifyListCache.shared.removeAll()
         isLoggedIn = false
     }
 
@@ -120,16 +131,47 @@ final class SpotifyService {
         return try decoder.decode(T.self, from: data)
     }
 
-    /// Follows `next` links until done or `maxItems`.
+    /// Every page of a paged list, up to `maxItems`. The first page gives `total`;
+    /// the rest are fetched by offset, `pageConcurrency` at a time, and stitched
+    /// back in order. Following `next` one page at a time cost a round trip per
+    /// 50 items, many seconds for a big library on cellular.
     private nonisolated func all<T: Decodable & Sendable>(_ path: String, as type: T.Type = T.self) async throws -> [T] {
-        var items: [T] = []
-        var next: String? = path
-        while let path = next, items.count < Self.maxItems {
-            let page: SpotifyPage<T> = try await get(path)
-            items += page.items.compactMap { $0 }
-            next = page.next
+        let first: SpotifyPage<T> = try await get(path)
+        var items = first.items.compactMap { $0 }
+        let pageSize = max(first.limit ?? first.items.count, 1)
+        guard first.next != nil, let total = first.total else { return items }
+        let offsets = Array(stride(from: pageSize, to: min(total, Self.maxItems), by: pageSize))
+        guard !offsets.isEmpty else { return items }
+        let base = first.next ?? path
+        var pages = [Int: [T]]()
+        try await withThrowingTaskGroup(of: (Int, [T]).self) { group in
+            var nextIndex = 0
+            while nextIndex < offsets.count || !group.isEmpty {
+                while nextIndex < offsets.count, nextIndex - pages.count < Self.pageConcurrency {
+                    let offset = offsets[nextIndex]
+                    let url = Self.url(base, offset: offset, limit: pageSize)
+                    nextIndex += 1
+                    group.addTask {
+                        let page: SpotifyPage<T> = try await self.get(url)
+                        return (offset, page.items.compactMap { $0 })
+                    }
+                }
+                guard let (offset, pageItems) = try await group.next() else { break }
+                pages[offset] = pageItems
+            }
         }
-        return items
+        for offset in offsets { items += pages[offset] ?? [] }
+        return Array(items.prefix(Self.maxItems))
+    }
+
+    /// `url` (a path or a full `next` link) with its offset and limit replaced.
+    nonisolated static func url(_ url: String, offset: Int, limit: Int) -> String {
+        let full = url.hasPrefix("http") ? url : "https://api.spotify.com/v1\(url)"
+        guard var parts = URLComponents(string: full) else { return url }
+        var query = (parts.queryItems ?? []).filter { $0.name != "offset" && $0.name != "limit" }
+        query += [URLQueryItem(name: "offset", value: String(offset)), URLQueryItem(name: "limit", value: String(limit))]
+        parts.queryItems = query
+        return parts.string ?? url
     }
 
     nonisolated func likedSongs() async throws -> [DisplayableSong] {
@@ -170,6 +212,26 @@ final class SpotifyService {
     }
 }
 
+/// Last loaded Spotify lists, kept for the app's lifetime so reopening a page
+/// shows it at once while a fresh copy loads behind it.
+nonisolated final class SpotifyListCache: @unchecked Sendable {
+    static let shared = SpotifyListCache()
+    private let lock = NSLock()
+    private var values: [String: any Sendable] = [:]
+
+    func value<T: Sendable>(_ key: String, as type: T.Type = T.self) -> T? {
+        lock.withLock { values[key] as? T }
+    }
+
+    func store<T: Sendable>(_ value: T, for key: String) {
+        lock.withLock { values[key] = value }
+    }
+
+    func removeAll() {
+        lock.withLock { values.removeAll() }
+    }
+}
+
 /// Set once the login code arrived, so closing the sheet afterwards doesn't cancel.
 @MainActor private final class LoginFlag {
     var value = false
@@ -198,6 +260,8 @@ extension Logger {
 nonisolated struct SpotifyPage<T: Decodable & Sendable>: Decodable, Sendable {
     let items: [T?]
     let next: String?
+    let total: Int?
+    let limit: Int?
 }
 
 nonisolated struct SpotifyImage: Decodable, Sendable, Hashable {

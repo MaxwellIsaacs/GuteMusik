@@ -127,6 +127,10 @@ struct MinidiscApp: App {
             playbackDiagnostics.record(.application(.lifecycle(diagnosticPhase)))
             activeContainer?.recordPlaybackDiagnosticContext()
             if newPhase == .active {
+                #if canImport(GuteMusikEngine)
+                // iOS drops the Spotify connection while suspended; reopen it now, not on the next tap.
+                SpotifyService.shared.refreshPlaybackSession()
+                #endif
                 Task { try? await activeContainer?.favoritesService.syncFromServer() }
                 activeContainer?.offlineFavoritesSync.revision += 1
                 activeContainer?.offlineLibrary.revision += 1

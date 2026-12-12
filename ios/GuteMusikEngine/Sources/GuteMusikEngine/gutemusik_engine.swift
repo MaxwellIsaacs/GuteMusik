@@ -1011,6 +1011,13 @@ public protocol SpotifyClientProtocol: AnyObject, Sendable {
      */
     func preload(uri: String) 
     
+    /**
+     * Call when the app comes back to the foreground. iOS kills the access-point
+     * connection while the app is suspended, so unless something is playing,
+     * open a fresh session now (and refresh the token) instead of on the next tap.
+     */
+    func refreshSession() 
+    
     func resume() 
     
     func seek(positionSecs: Double) 
@@ -1188,6 +1195,17 @@ open func play(trackId: String, uri: String, durationSecs: Double)throws   {try 
 open func preload(uri: String)  {try! rustCall() {
     uniffi_gutemusik_engine_fn_method_spotifyclient_preload(self.uniffiClonePointer(),
         FfiConverterString.lower(uri),$0
+    )
+}
+}
+    
+    /**
+     * Call when the app comes back to the foreground. iOS kills the access-point
+     * connection while the app is suspended, so unless something is playing,
+     * open a fresh session now (and refresh the token) instead of on the next tap.
+     */
+open func refreshSession()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_refresh_session(self.uniffiClonePointer(),$0
     )
 }
 }
@@ -1865,6 +1883,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_preload() != 20243) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_refresh_session() != 37438) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_resume() != 63613) {
