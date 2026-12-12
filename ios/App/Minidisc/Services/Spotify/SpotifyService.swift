@@ -182,7 +182,9 @@ private final class AuthAnchor: NSObject, ASWebAuthenticationPresentationContext
             if let window = scenes.flatMap(\.windows).first(where: \.isKeyWindow) ?? scenes.first?.windows.first {
                 return window
             }
-            return ASPresentationAnchor()
+            // Sign-in only starts from a visible screen, so a scene always exists here.
+            guard let scene = scenes.first else { fatalError("Spotify sign-in needs a window scene") }
+            return ASPresentationAnchor(windowScene: scene)
         }
     }
 }
