@@ -55,3 +55,7 @@ opt-level = 3
 # skips that one call on iOS (src/unix/apple/process.rs).
 [patch.crates-io]
 sysinfo = { path = "vendor/sysinfo" }
+# librespot-core 0.8.0 with one change (src/config.rs `OS`): an iOS build
+# presents itself to Spotify as Linux, the platform the desktop app's working
+# playback uses. As iPhone, every access point answers TryAnotherAP.
+librespot-core = { path = "vendor/librespot-core" }
