@@ -32,14 +32,6 @@ struct LibraryView: View {
     @State private var localPinnedItems: [PinnedItem] = []
     @State private var dropTargetId: String?
     @State private var showCreatePlaylistSheet = false
-    private let recentColumns = [
-        GridItem(.adaptive(minimum: 140, maximum: 180), spacing: MinidiscSpacing.m)
-    ]
-    private let pinnedColumns = [
-        GridItem(.flexible()),
-        GridItem(.flexible()),
-        GridItem(.flexible())
-    ]
 
     private var isOnline: Bool { container?.serverState.activeServer != nil && container?.serverState.isOnline == true }
 
@@ -214,7 +206,7 @@ struct LibraryView: View {
         VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
             Text("Pinned")
                 .font(.minidiscShelfTitle)
-            LazyVGrid(columns: pinnedColumns, spacing: MinidiscSpacing.m) {
+            StaticGrid(columns: 3, spacing: MinidiscSpacing.m) {
                 ForEach(visiblePinnedItems) { item in
                     HomePinnedCard(item: item, namespace: pinnedZoomNamespace)
                         .scaleEffect(dropTargetId == item.id ? 1.05 : 1.0)
@@ -307,7 +299,7 @@ struct LibraryView: View {
         if !albums.isEmpty || (isOnline && viewModel?.isLoading == true) {
             VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
                 Text("Recently Added").font(.minidiscShelfTitle)
-                LazyVGrid(columns: recentColumns, spacing: MinidiscSpacing.m) {
+                StaticGrid(minimum: 140, maximum: 180, spacing: MinidiscSpacing.m) {
                     if albums.isEmpty {
                         ForEach(0..<6, id: \.self) { _ in SkeletonAlbumCard() }
                     } else {
@@ -330,7 +322,7 @@ struct LibraryView: View {
                         subtitle: "Albums and playlists you download will appear here"
                     )
                 } else {
-                    LazyVGrid(columns: recentColumns, spacing: MinidiscSpacing.m) {
+                    StaticGrid(minimum: 140, maximum: 180, spacing: MinidiscSpacing.m) {
                         ForEach(recentDownloadedItems) { item in
                             let dest: HomeDestination = item.type == .album
                                 ? .albumById(id: item.itemId, name: item.name, subtitle: item.subtitle, coverArtId: item.coverArtId)
