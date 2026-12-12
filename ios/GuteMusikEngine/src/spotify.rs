@@ -269,7 +269,15 @@ impl Shared {
 
     /// Posts to Spotify's token endpoint and stores the result.
     fn token_request(&self, which: SpotifyLogin, form: &[(&str, &str)], old_refresh: Option<&str>) -> Result<Token, EngineError> {
-        let resp = self.http.post(TOKEN_URL).form(form).send().map_err(|e| err(e.to_string()))?;
+        // One retry: a dropped connection shouldn't fail a play.
+        let resp = match self.http.post(TOKEN_URL).form(form).send() {
+            Ok(r) => r,
+            Err(first) => {
+                log::warn!("spotify token request failed ({first}), retrying once");
+                std::thread::sleep(Duration::from_millis(500));
+                self.http.post(TOKEN_URL).form(form).send().map_err(|e| err(e.to_string()))?
+            }
+        };
         let status = resp.status();
         let text = resp.text().map_err(|e| err(e.to_string()))?;
         if !status.is_success() {
@@ -348,7 +356,11 @@ async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), Engine
     let access = tokio::task::spawn_blocking(move || s.access_token(SpotifyLogin::Playback))
         .await
         .map_err(|e| err(e.to_string()))??;
-    let session = Session::new(SessionConfig::default(), None);
+    // The playback token comes from the keymaster client id. On an iOS build
+    // SessionConfig::default() picks Spotify's iPhone client id instead, and the
+    // access points reject the mismatched token ("Try another access point").
+    let config = SessionConfig { client_id: STREAM_CLIENT_ID.to_string(), ..SessionConfig::default() };
+    let session = Session::new(config, None);
     session
         .connect(Credentials::with_access_token(access), false)
         .await
