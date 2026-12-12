@@ -24,30 +24,30 @@ final class SearchViewModel {
     private var requestGeneration = 0
     private var playlistGeneration = 0
 
-    /// Spotify's answer to the same query (empty when Spotify isn't connected).
-    private(set) var spotifyResults = SpotifySearchSummary()
+    /// The shared library's answer (Navidrome + Spotify, merged as on desktop):
+    /// first from the cache as you type, then from both sources' remote search.
+    private(set) var sharedResults = SharedSearchSummary()
 
     var matches: [LibrarySearchMatch] {
         let query = resultsQuery.isEmpty ? requestedQuery : resultsQuery
         let library = LibrarySearchRanking.matches(query: query, results: searchResults, playlists: playlists)
-        return LibrarySearchRanking.mergingSpotify(songs: spotifyResults.songs, albums: spotifyResults.albums,
-                                                   into: library, query: query)
+        return LibrarySearchRanking.mergingShared(sharedResults, into: library, query: query)
     }
 
     private let libraryService: any LibrarySearching
     private let playlistBrowser: (any PlaylistBrowsing)?
     private let serverState: ServerState
     private let debounce: Duration
-    private let spotifySearch: SpotifySearching?
+    private let sharedSearch: SharedSearching?
 
     init(libraryService: any LibrarySearching, serverState: ServerState,
          playlistBrowser: (any PlaylistBrowsing)? = nil, debounce: Duration = SearchViewModel.searchDebounce,
-         spotifySearch: SpotifySearching? = nil) {
+         sharedSearch: SharedSearching? = nil) {
         self.libraryService = libraryService
         self.serverState = serverState
         self.playlistBrowser = playlistBrowser
         self.debounce = debounce
-        self.spotifySearch = spotifySearch
+        self.sharedSearch = sharedSearch
     }
 
     func loadPlaylists() async {
@@ -76,7 +76,7 @@ final class SearchViewModel {
         requestedQuery = trimmed
         guard !trimmed.isEmpty else {
             searchResults = nil
-            spotifyResults = SpotifySearchSummary()
+            sharedResults = SharedSearchSummary()
             searchError = nil
             isSearching = false
             isOffline = false
@@ -84,22 +84,25 @@ final class SearchViewModel {
             return
         }
         isOffline = false
+        // Your own library answers at once, before the debounce and the network.
+        if let sharedSearch { sharedResults = sharedSearch.local(trimmed) }
         do {
             try await Task.sleep(for: debounce)
             guard generation == requestGeneration else { return }
             // Spinner reflects the actual in-flight request, not the debounce wait.
             isSearching = true
             searchError = nil
-            // Both sources at once; Spotify failing only leaves its results out.
-            let spotifySearch = self.spotifySearch
-            async let spotify = Self.spotifyResults(spotifySearch, trimmed)
+            // The shared library's remote search alongside the server's; a source
+            // failing there only leaves its results out.
+            let remote = sharedSearch?.remote
+            async let shared = Self.sharedRemote(remote, trimmed)
             let results = try await libraryService.search(trimmed)
-            let spotifyFound = await spotify
+            let sharedFound = await shared
             // Superseded between response and assignment — let the newer query win.
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
             searchResults = results
-            spotifyResults = spotifyFound
+            if let sharedFound { sharedResults = sharedFound }
             resultsQuery = trimmed
         } catch where Self.isCancellation(error) {
         } catch {
@@ -115,9 +118,10 @@ final class SearchViewModel {
         }
     }
 
-    private nonisolated static func spotifyResults(_ search: SpotifySearching?, _ query: String) async -> SpotifySearchSummary {
-        guard let search else { return SpotifySearchSummary() }
-        return (try? await search(query)) ?? SpotifySearchSummary()
+    private nonisolated static func sharedRemote(_ search: (@Sendable (String) async -> SharedSearchSummary)?,
+                                                 _ query: String) async -> SharedSearchSummary? {
+        guard let search else { return nil }
+        return await search(query)
     }
 
     /// True for task cancellation or a cancelled in-flight request — whether the
@@ -130,10 +134,36 @@ final class SearchViewModel {
     }
 }
 
-/// Spotify search results in the shapes the search list shows.
-nonisolated struct SpotifySearchSummary: Sendable {
+/// The shared library's search results in the shapes the search list shows.
+nonisolated struct SharedSearchSummary: Sendable {
     var songs: [DisplayableSong] = []
-    var albums: [SpotifyAlbumSummary] = []
+    var navidromeAlbums: [AlbumID3] = []
+    var spotifyAlbums: [SpotifyAlbumSummary] = []
+    var navidromeArtists: [ArtistID3] = []
+    /// Ids of everything you've liked or saved, in either source.
+    var savedIDs: Set<String> = []
+
+    init(songs: [DisplayableSong] = [], navidromeAlbums: [AlbumID3] = [], spotifyAlbums: [SpotifyAlbumSummary] = [],
+         navidromeArtists: [ArtistID3] = [], savedIDs: Set<String> = []) {
+        self.songs = songs
+        self.navidromeAlbums = navidromeAlbums
+        self.spotifyAlbums = spotifyAlbums
+        self.navidromeArtists = navidromeArtists
+        self.savedIDs = savedIDs
+    }
+
+    init(_ results: LibSearchResults, savedIDs: Set<String>) {
+        self.init(songs: results.songs.map(\.displayable),
+                  navidromeAlbums: results.albums.compactMap(\.navidromeAlbum),
+                  spotifyAlbums: results.albums.compactMap(\.spotifySummary),
+                  navidromeArtists: results.artists.compactMap(\.navidromeArtist),
+                  savedIDs: savedIDs)
+    }
 }
 
-typealias SpotifySearching = @Sendable (String) async throws -> SpotifySearchSummary
+/// Search over the shared library: `local` reads the cache (instant), `remote`
+/// asks both sources.
+nonisolated struct SharedSearching: Sendable {
+    let local: @MainActor @Sendable (String) -> SharedSearchSummary
+    let remote: @Sendable (String) async -> SharedSearchSummary
+}

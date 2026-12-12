@@ -9,6 +9,7 @@ on:
     paths:
       - 'ios/**'
       - 'src-tauri/crates/erggoed-audio-engine/**'
+      - 'src-tauri/crates/erggoed-library/**'
       - '.github/workflows/ios.yml'
   workflow_dispatch:
 
@@ -41,7 +42,7 @@ jobs:
           path: |
             ios/GuteMusikEngine/build/gutemusik_engineFFI.xcframework
             ios/GuteMusikEngine/Sources/GuteMusikEngine/gutemusik_engine.swift
-          key: engine-${{ hashFiles('ios/GuteMusikEngine/src/**', 'ios/GuteMusikEngine/Cargo.toml', 'ios/GuteMusikEngine/Cargo.lock', 'ios/GuteMusikEngine/vendor/**', 'ios/GuteMusikEngine/bindgen/**', 'ios/GuteMusikEngine/build-xcframework.sh', 'src-tauri/crates/erggoed-audio-engine/**') }}
+          key: engine-${{ hashFiles('ios/GuteMusikEngine/src/**', 'ios/GuteMusikEngine/Cargo.toml', 'ios/GuteMusikEngine/Cargo.lock', 'ios/GuteMusikEngine/vendor/**', 'ios/GuteMusikEngine/bindgen/**', 'ios/GuteMusikEngine/build-xcframework.sh', 'src-tauri/crates/erggoed-audio-engine/**', 'src-tauri/crates/erggoed-library/**') }}
 
       - uses: Swatinem/rust-cache@v2
         if: steps.engine.outputs.cache-hit != 'true'

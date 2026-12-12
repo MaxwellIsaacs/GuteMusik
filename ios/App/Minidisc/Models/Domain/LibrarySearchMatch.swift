@@ -59,6 +59,17 @@ enum LibrarySearchMatch: Identifiable {
         }
     }
 
+    /// The id the shared library knows this item by (Spotify uris, Navidrome ids).
+    var libraryID: String {
+        switch self {
+        case .song(let value): value.spotifyURI ?? value.id
+        case .album(let value): value.id
+        case .spotifyAlbum(let value): "spotify:album:\(value.id)"
+        case .artist(let value): value.id
+        case .playlist(let value): value.id
+        }
+    }
+
     /// From Spotify rather than the library or this device.
     var isSpotify: Bool {
         switch self {
@@ -111,37 +122,30 @@ enum LibrarySearchRanking {
         }
     }
 
-    /// Adds Spotify results to the library's, as the desktop app does
-    /// (`services/library/merge.ts`): a Spotify song or album that matches one
-    /// already in the library (same primary artist and normalized title) is
-    /// dropped, the rest join the list. Ranked like the rest; on a tie the
-    /// library's own item comes first.
-    static func mergingSpotify(songs: [DisplayableSong], albums: [SpotifyAlbumSummary],
-                               into matches: [LibrarySearchMatch], query: String) -> [LibrarySearchMatch] {
-        guard !songs.isEmpty || !albums.isEmpty else { return matches }
-        var trackKeys = Set<String>()
-        var albumKeys = Set<String>()
-        for match in matches {
-            switch match {
-            case .song(let song) where song.spotifyURI == nil:
-                trackKeys.insert(SourceMatchKey.track(artist: song.artist, title: song.title))
-            case .album(let album):
-                albumKeys.insert(SourceMatchKey.album(artist: album.artist, title: album.name))
-            default:
-                break
-            }
-        }
-        func isNew(_ key: String, in keys: Set<String>) -> Bool {
-            !SourceMatchKey.isMatchable(key) || !keys.contains(key)
-        }
-        let spotify = songs.filter { isNew(SourceMatchKey.track(artist: $0.artist, title: $0.title), in: trackKeys) }
-            .map(LibrarySearchMatch.song)
-            + albums.filter { isNew(SourceMatchKey.album(artist: $0.artist, title: $0.name), in: albumKeys) }
-            .map(LibrarySearchMatch.spotifyAlbum)
+    // policy: score added to something you've liked or saved, so your own
+    // songs and albums come before the catalogue's. Config policy against the
+    // `score` scale: a saved substring match (600) passes an unsaved prefix
+    // match (800) but not an unsaved exact title (1000).
+    static let savedBoost = 300
+
+    /// Adds the shared library's results (Navidrome + Spotify, already merged
+    /// and deduped across sources in Rust, as on desktop). Items the server
+    /// search already returned have the same id and are kept once. Ranked like
+    /// the rest, saved items boosted; on a tie the server's own item comes first.
+    static func mergingShared(_ shared: SharedSearchSummary, into matches: [LibrarySearchMatch],
+                              query: String) -> [LibrarySearchMatch] {
+        let extra: [LibrarySearchMatch] = shared.navidromeArtists.filter { ($0.albumCount ?? 0) > 0 }.map(LibrarySearchMatch.artist)
+            + shared.navidromeAlbums.map(LibrarySearchMatch.album)
+            + shared.spotifyAlbums.map(LibrarySearchMatch.spotifyAlbum)
+            + shared.songs.map(LibrarySearchMatch.song)
+        guard !extra.isEmpty else { return matches }
         var seen = Set<String>()
-        let combined = (matches + spotify).filter { seen.insert($0.id).inserted }
+        let combined = (matches + extra).filter { seen.insert($0.id).inserted }
+        func rank(_ match: LibrarySearchMatch) -> Int {
+            score(match, query: query) + (shared.savedIDs.contains(match.libraryID) ? savedBoost : 0)
+        }
         return combined.enumerated().sorted { l, r in
-            let a = score(l.element, query: query), b = score(r.element, query: query)
+            let a = rank(l.element), b = rank(r.element)
             if a != b { return a > b }
             if l.element.isSpotify != r.element.isSpotify { return !l.element.isSpotify }
             return l.offset < r.offset

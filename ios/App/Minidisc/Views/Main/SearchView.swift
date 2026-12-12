@@ -139,7 +139,7 @@ struct SearchView: View {
                 viewModel = SearchViewModel(libraryService: container.libraryService,
                                             serverState: container.serverState,
                                             playlistBrowser: container.libraryService,
-                                            spotifySearch: Self.spotifySearch)
+                                            sharedSearch: Self.sharedSearch)
                 loadedServerId = serverId
             }
             if isOnline { await viewModel?.loadPlaylists() }
@@ -154,10 +154,21 @@ struct SearchView: View {
         .minidiscContentWidth()
     }
 
-    /// Spotify's half of a search, or nil in builds without the engine.
-    private static var spotifySearch: SpotifySearching? {
+    /// The shared library's search (Navidrome + Spotify, merged in Rust as on
+    /// desktop), or nil in builds without the engine.
+    private static var sharedSearch: SharedSearching? {
         #if canImport(GuteMusikEngine)
-        return { query in try await SpotifyService.shared.searchSummary(query) }
+        return SharedSearching(
+            local: { query in
+                let library = SharedLibrary.shared
+                return SharedSearchSummary(library.searchLocal(query), savedIDs: library.savedIDs)
+            },
+            remote: { query in
+                let found = await SharedLibrary.shared.search(query)
+                let saved = await SharedLibrary.shared.savedIDs
+                return SharedSearchSummary(found, savedIDs: saved)
+            }
+        )
         #else
         return nil
         #endif

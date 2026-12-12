@@ -55,6 +55,7 @@ final class SpotifyService {
             isLoggingIn = false
             isLoggedIn = client.isLoggedIn()
             if isLoggedIn { client.warmUp() }
+            SharedLibrary.shared.spotifyLoginChanged()
         }
         do {
             for step in [SpotifyLogin.library, .playback] where !client.hasLogin(which: step) || step == .library {
@@ -105,6 +106,7 @@ final class SpotifyService {
         SpotifyBridge.shared.client?.logout()
         SpotifyListCache.shared.removeAll()
         isLoggedIn = false
+        SharedLibrary.shared.spotifyLoginChanged()
     }
 
     // MARK: Web API
@@ -198,19 +200,6 @@ final class SpotifyService {
             tracks += try await all(next, as: SpotifyTrack.self)
         }
         return tracks.compactMap { $0.displayable(album: album) }
-    }
-
-    /// `search` for the library search screen; empty when Spotify isn't connected.
-    nonisolated func searchSummary(_ query: String) async throws -> SpotifySearchSummary {
-        guard SpotifyBridge.shared.client?.isLoggedIn() == true else { return SpotifySearchSummary() }
-        let found = try await search(query)
-        return SpotifySearchSummary(
-            songs: found.songs,
-            albums: found.albums.compactMap { album in
-                guard let name = album.name else { return nil }
-                return SpotifyAlbumSummary(id: album.id, name: name, artist: album.artistLine, coverArtId: album.coverArtId)
-            }
-        )
     }
 
     nonisolated func search(_ query: String) async throws -> SpotifySearchResults {

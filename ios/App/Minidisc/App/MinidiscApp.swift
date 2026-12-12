@@ -130,6 +130,9 @@ struct MinidiscApp: App {
                 #if canImport(GuteMusikEngine)
                 // iOS drops the Spotify connection while suspended; reopen it now, not on the next tap.
                 SpotifyService.shared.refreshPlaybackSession()
+                if let container = activeContainer {
+                    Task { await SharedLibrary.shared.start(serverService: container.serverService) }
+                }
                 #endif
                 Task { try? await activeContainer?.favoritesService.syncFromServer() }
                 activeContainer?.offlineFavoritesSync.revision += 1

@@ -962,6 +962,462 @@ public func FfiConverterTypeGuteMusikEngine_lower(_ value: GuteMusikEngine) -> U
 
 
 
+public protocol LibraryClientProtocol: AnyObject, Sendable {
+    
+    /**
+     * The merged library (`RustLibrary` in types.ts) from the cached
+     * snapshots. Never touches the network.
+     */
+    func get(navidrome: Bool, spotify: Bool)  -> String
+    
+    /**
+     * Both sources' remote search, merged, plus local hits they missed.
+     */
+    func search(navidrome: Bool, spotify: Bool, query: String)  -> String
+    
+    /**
+     * Instant search over the cached library (`SearchResults` in types.ts).
+     */
+    func searchLocal(navidrome: Bool, spotify: Bool, query: String)  -> String
+    
+    /**
+     * Optimistic like/unlike. `album_json` (an `Album`) adds a newly saved
+     * Spotify album to the list right away.
+     */
+    func setLiked(id: String, liked: Bool, albumJson: String?) 
+    
+    /**
+     * Forget the Spotify snapshot (on logout).
+     */
+    func spotifyForget() 
+    
+    /**
+     * Stream URL for a Navidrome track id.
+     */
+    func streamUrl(id: String) throws  -> String
+    
+    /**
+     * Points the library at a Subsonic server (pings it first).
+     */
+    func subsonicConnect(url: String, username: String, password: String) throws 
+    
+    func subsonicDisconnect() 
+    
+    /**
+     * Refreshes the enabled sources; `scope` is "all", "starred" or
+     * "playlists". Returns the merged library; failures land in `errors`.
+     */
+    func sync(navidrome: Bool, spotify: Bool, scope: String)  -> String
+    
+}
+open class LibraryClient: LibraryClientProtocol, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_gutemusik_engine_fn_clone_libraryclient(self.pointer, $0) }
+    }
+    /**
+     * `data_dir` holds the snapshots (pass Application Support); they load now.
+     */
+public convenience init(dataDir: String, spotify: SpotifyClient, listener: LibraryListener)throws  {
+    let pointer =
+        try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_constructor_libraryclient_new(
+        FfiConverterString.lower(dataDir),
+        FfiConverterTypeSpotifyClient_lower(spotify),
+        FfiConverterTypeLibraryListener_lower(listener),$0
+    )
+}
+    self.init(unsafeFromRawPointer: pointer)
+}
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_gutemusik_engine_fn_free_libraryclient(pointer, $0) }
+    }
+
+    
+
+    
+    /**
+     * The merged library (`RustLibrary` in types.ts) from the cached
+     * snapshots. Never touches the network.
+     */
+open func get(navidrome: Bool, spotify: Bool) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_get(self.uniffiClonePointer(),
+        FfiConverterBool.lower(navidrome),
+        FfiConverterBool.lower(spotify),$0
+    )
+})
+}
+    
+    /**
+     * Both sources' remote search, merged, plus local hits they missed.
+     */
+open func search(navidrome: Bool, spotify: Bool, query: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_search(self.uniffiClonePointer(),
+        FfiConverterBool.lower(navidrome),
+        FfiConverterBool.lower(spotify),
+        FfiConverterString.lower(query),$0
+    )
+})
+}
+    
+    /**
+     * Instant search over the cached library (`SearchResults` in types.ts).
+     */
+open func searchLocal(navidrome: Bool, spotify: Bool, query: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_search_local(self.uniffiClonePointer(),
+        FfiConverterBool.lower(navidrome),
+        FfiConverterBool.lower(spotify),
+        FfiConverterString.lower(query),$0
+    )
+})
+}
+    
+    /**
+     * Optimistic like/unlike. `album_json` (an `Album`) adds a newly saved
+     * Spotify album to the list right away.
+     */
+open func setLiked(id: String, liked: Bool, albumJson: String?)  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_set_liked(self.uniffiClonePointer(),
+        FfiConverterString.lower(id),
+        FfiConverterBool.lower(liked),
+        FfiConverterOptionString.lower(albumJson),$0
+    )
+}
+}
+    
+    /**
+     * Forget the Spotify snapshot (on logout).
+     */
+open func spotifyForget()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_spotify_forget(self.uniffiClonePointer(),$0
+    )
+}
+}
+    
+    /**
+     * Stream URL for a Navidrome track id.
+     */
+open func streamUrl(id: String)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_libraryclient_stream_url(self.uniffiClonePointer(),
+        FfiConverterString.lower(id),$0
+    )
+})
+}
+    
+    /**
+     * Points the library at a Subsonic server (pings it first).
+     */
+open func subsonicConnect(url: String, username: String, password: String)throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_libraryclient_subsonic_connect(self.uniffiClonePointer(),
+        FfiConverterString.lower(url),
+        FfiConverterString.lower(username),
+        FfiConverterString.lower(password),$0
+    )
+}
+}
+    
+open func subsonicDisconnect()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_subsonic_disconnect(self.uniffiClonePointer(),$0
+    )
+}
+}
+    
+    /**
+     * Refreshes the enabled sources; `scope` is "all", "starred" or
+     * "playlists". Returns the merged library; failures land in `errors`.
+     */
+open func sync(navidrome: Bool, spotify: Bool, scope: String) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_libraryclient_sync(self.uniffiClonePointer(),
+        FfiConverterBool.lower(navidrome),
+        FfiConverterBool.lower(spotify),
+        FfiConverterString.lower(scope),$0
+    )
+})
+}
+    
+
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryClient: FfiConverter {
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = LibraryClient
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> LibraryClient {
+        return LibraryClient(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: LibraryClient) -> UnsafeMutableRawPointer {
+        return value.uniffiClonePointer()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryClient {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: LibraryClient, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryClient_lift(_ pointer: UnsafeMutableRawPointer) throws -> LibraryClient {
+    return try FfiConverterTypeLibraryClient.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryClient_lower(_ value: LibraryClient) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeLibraryClient.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Implemented in Swift. Hears each source ("navidrome" / "spotify") whose
+ * snapshot a sync replaced, so the UI can re-read `get`.
+ */
+public protocol LibraryListener: AnyObject, Sendable {
+    
+    func onUpdated(source: String) 
+    
+}
+/**
+ * Implemented in Swift. Hears each source ("navidrome" / "spotify") whose
+ * snapshot a sync replaced, so the UI can re-read `get`.
+ */
+open class LibraryListenerImpl: LibraryListener, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_gutemusik_engine_fn_clone_librarylistener(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_gutemusik_engine_fn_free_librarylistener(pointer, $0) }
+    }
+
+    
+
+    
+open func onUpdated(source: String)  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_librarylistener_on_updated(self.uniffiClonePointer(),
+        FfiConverterString.lower(source),$0
+    )
+}
+}
+    
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceLibraryListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceLibraryListener] = [UniffiVTableCallbackInterfaceLibraryListener(
+        onUpdated: { (
+            uniffiHandle: UInt64,
+            source: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeLibraryListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onUpdated(
+                     source: try FfiConverterString.lift(source)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterTypeLibraryListener.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface LibraryListener: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitLibraryListener() {
+    uniffi_gutemusik_engine_fn_init_callback_vtable_librarylistener(UniffiCallbackInterfaceLibraryListener.vtable)
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeLibraryListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<LibraryListener>()
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = LibraryListener
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> LibraryListener {
+        return LibraryListenerImpl(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: LibraryListener) -> UnsafeMutableRawPointer {
+        guard let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: handleMap.insert(obj: value))) else {
+            fatalError("Cast to UnsafeMutableRawPointer failed")
+        }
+        return ptr
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> LibraryListener {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: LibraryListener, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryListener_lift(_ pointer: UnsafeMutableRawPointer) throws -> LibraryListener {
+    return try FfiConverterTypeLibraryListener.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeLibraryListener_lower(_ value: LibraryListener) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeLibraryListener.lower(value)
+}
+
+
+
+
+
+
 public protocol SpotifyClientProtocol: AnyObject, Sendable {
     
     /**
@@ -1855,6 +2311,36 @@ private let initializationResult: InitializationResult = {
     if (uniffi_gutemusik_engine_checksum_method_gutemusikengine_stop() != 55034) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_get() != 25718) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_search() != 30983) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_search_local() != 10078) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_set_liked() != 42468) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_spotify_forget() != 29092) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_stream_url() != 59074) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_subsonic_connect() != 53217) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_subsonic_disconnect() != 26921) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_libraryclient_sync() != 3254) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_librarylistener_on_updated() != 39688) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_api() != 27711) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -1912,11 +2398,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_gutemusik_engine_checksum_constructor_gutemusikengine_new() != 1681) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_gutemusik_engine_checksum_constructor_libraryclient_new() != 4650) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_gutemusik_engine_checksum_constructor_spotifyclient_new() != 6072) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitEngineListener()
+    uniffiCallbackInitLibraryListener()
     uniffiCallbackInitSpotifyListener()
     return InitializationResult.ok
 }()
