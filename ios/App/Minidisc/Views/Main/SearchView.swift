@@ -117,6 +117,9 @@ struct SearchView: View {
                 EmptyView()
             }
         }
+        #if canImport(GuteMusikEngine)
+        .navigationDestination(for: SpotifyDestination.self) { SpotifyDestinationView(destination: $0) }
+        #endif
         .navigationDestination(for: SearchHistoryNavTarget.self) { entry in
             switch entry.itemType {
             case "artist":
@@ -135,7 +138,8 @@ struct SearchView: View {
                 scope = .all
                 viewModel = SearchViewModel(libraryService: container.libraryService,
                                             serverState: container.serverState,
-                                            playlistBrowser: container.libraryService)
+                                            playlistBrowser: container.libraryService,
+                                            spotifySearch: Self.spotifySearch)
                 loadedServerId = serverId
             }
             if isOnline { await viewModel?.loadPlaylists() }
@@ -148,6 +152,15 @@ struct SearchView: View {
         }
         .sheet(item: $songSelection) { SongSelectionSheet(request: $0) }
         .minidiscContentWidth()
+    }
+
+    /// Spotify's half of a search, or nil in builds without the engine.
+    private static var spotifySearch: SpotifySearching? {
+        #if canImport(GuteMusikEngine)
+        return { query in try await SpotifyService.shared.searchSummary(query) }
+        #else
+        return nil
+        #endif
     }
 
     private var offlineMatches: [LibrarySearchMatch] {

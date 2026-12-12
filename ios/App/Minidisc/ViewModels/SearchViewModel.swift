@@ -24,22 +24,30 @@ final class SearchViewModel {
     private var requestGeneration = 0
     private var playlistGeneration = 0
 
+    /// Spotify's answer to the same query (empty when Spotify isn't connected).
+    private(set) var spotifyResults = SpotifySearchSummary()
+
     var matches: [LibrarySearchMatch] {
-        LibrarySearchRanking.matches(query: resultsQuery.isEmpty ? requestedQuery : resultsQuery,
-                                     results: searchResults, playlists: playlists)
+        let query = resultsQuery.isEmpty ? requestedQuery : resultsQuery
+        let library = LibrarySearchRanking.matches(query: query, results: searchResults, playlists: playlists)
+        return LibrarySearchRanking.mergingSpotify(songs: spotifyResults.songs, albums: spotifyResults.albums,
+                                                   into: library, query: query)
     }
 
     private let libraryService: any LibrarySearching
     private let playlistBrowser: (any PlaylistBrowsing)?
     private let serverState: ServerState
     private let debounce: Duration
+    private let spotifySearch: SpotifySearching?
 
     init(libraryService: any LibrarySearching, serverState: ServerState,
-         playlistBrowser: (any PlaylistBrowsing)? = nil, debounce: Duration = SearchViewModel.searchDebounce) {
+         playlistBrowser: (any PlaylistBrowsing)? = nil, debounce: Duration = SearchViewModel.searchDebounce,
+         spotifySearch: SpotifySearching? = nil) {
         self.libraryService = libraryService
         self.serverState = serverState
         self.playlistBrowser = playlistBrowser
         self.debounce = debounce
+        self.spotifySearch = spotifySearch
     }
 
     func loadPlaylists() async {
@@ -68,6 +76,7 @@ final class SearchViewModel {
         requestedQuery = trimmed
         guard !trimmed.isEmpty else {
             searchResults = nil
+            spotifyResults = SpotifySearchSummary()
             searchError = nil
             isSearching = false
             isOffline = false
@@ -81,11 +90,16 @@ final class SearchViewModel {
             // Spinner reflects the actual in-flight request, not the debounce wait.
             isSearching = true
             searchError = nil
+            // Both sources at once; Spotify failing only leaves its results out.
+            let spotifySearch = self.spotifySearch
+            async let spotify = Self.spotifyResults(spotifySearch, trimmed)
             let results = try await libraryService.search(trimmed)
+            let spotifyFound = await spotify
             // Superseded between response and assignment — let the newer query win.
             try Task.checkCancellation()
             guard generation == requestGeneration else { return }
             searchResults = results
+            spotifyResults = spotifyFound
             resultsQuery = trimmed
         } catch where Self.isCancellation(error) {
         } catch {
@@ -101,6 +115,11 @@ final class SearchViewModel {
         }
     }
 
+    private nonisolated static func spotifyResults(_ search: SpotifySearching?, _ query: String) async -> SpotifySearchSummary {
+        guard let search else { return SpotifySearchSummary() }
+        return (try? await search(query)) ?? SpotifySearchSummary()
+    }
+
     /// True for task cancellation or a cancelled in-flight request — whether the
     /// URLError -999 surfaces raw or wrapped in `SwiftSonicError.network`.
     private static func isCancellation(_ error: any Error) -> Bool {
@@ -110,3 +129,11 @@ final class SearchViewModel {
         return false
     }
 }
+
+/// Spotify search results in the shapes the search list shows.
+nonisolated struct SpotifySearchSummary: Sendable {
+    var songs: [DisplayableSong] = []
+    var albums: [SpotifyAlbumSummary] = []
+}
+
+typealias SpotifySearching = @Sendable (String) async throws -> SpotifySearchSummary

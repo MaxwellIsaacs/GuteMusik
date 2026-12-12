@@ -15,9 +15,18 @@ enum LibrarySearchScope: String, CaseIterable, Identifiable, Hashable {
     }
 }
 
+/// A Spotify album in search results (kept free of the engine module's types).
+nonisolated struct SpotifyAlbumSummary: Hashable, Sendable {
+    let id: String
+    let name: String
+    let artist: String
+    let coverArtId: String?
+}
+
 enum LibrarySearchMatch: Identifiable {
     case song(DisplayableSong)
     case album(AlbumID3)
+    case spotifyAlbum(SpotifyAlbumSummary)
     case artist(ArtistID3)
     case playlist(Playlist)
 
@@ -25,6 +34,7 @@ enum LibrarySearchMatch: Identifiable {
         switch self {
         case .song(let value): "song:\(value.id)"
         case .album(let value): "album:\(value.id)"
+        case .spotifyAlbum(let value): "spotify-album:\(value.id)"
         case .artist(let value): "artist:\(value.id)"
         case .playlist(let value): "playlist:\(value.id)"
         }
@@ -33,7 +43,7 @@ enum LibrarySearchMatch: Identifiable {
     var scope: LibrarySearchScope {
         switch self {
         case .song: .songs
-        case .album: .albums
+        case .album, .spotifyAlbum: .albums
         case .artist: .artists
         case .playlist: .playlists
         }
@@ -43,8 +53,18 @@ enum LibrarySearchMatch: Identifiable {
         switch self {
         case .song(let value): value.title
         case .album(let value): value.name
+        case .spotifyAlbum(let value): value.name
         case .artist(let value): value.name
         case .playlist(let value): value.name
+        }
+    }
+
+    /// From Spotify rather than the library or this device.
+    var isSpotify: Bool {
+        switch self {
+        case .song(let song): song.spotifyURI != nil
+        case .spotifyAlbum: true
+        case .album, .artist, .playlist: false
         }
     }
 
@@ -52,6 +72,7 @@ enum LibrarySearchMatch: Identifiable {
         switch self {
         case .song(let value): [value.artist, value.albumName].compactMap { $0 }.joined(separator: " ")
         case .album(let value): value.artist ?? ""
+        case .spotifyAlbum(let value): value.artist
         case .artist: ""
         case .playlist(let value): value.comment ?? ""
         }
@@ -88,6 +109,43 @@ enum LibrarySearchRanking {
             let order = $0.title.localizedStandardCompare($1.title)
             return order == .orderedSame ? $0.id < $1.id : order == .orderedAscending
         }
+    }
+
+    /// Adds Spotify results to the library's, as the desktop app does
+    /// (`services/library/merge.ts`): a Spotify song or album that matches one
+    /// already in the library (same primary artist and normalized title) is
+    /// dropped, the rest join the list. Ranked like the rest; on a tie the
+    /// library's own item comes first.
+    static func mergingSpotify(songs: [DisplayableSong], albums: [SpotifyAlbumSummary],
+                               into matches: [LibrarySearchMatch], query: String) -> [LibrarySearchMatch] {
+        guard !songs.isEmpty || !albums.isEmpty else { return matches }
+        var trackKeys = Set<String>()
+        var albumKeys = Set<String>()
+        for match in matches {
+            switch match {
+            case .song(let song) where song.spotifyURI == nil:
+                trackKeys.insert(SourceMatchKey.track(artist: song.artist, title: song.title))
+            case .album(let album):
+                albumKeys.insert(SourceMatchKey.album(artist: album.artist, title: album.name))
+            default:
+                break
+            }
+        }
+        func isNew(_ key: String, in keys: Set<String>) -> Bool {
+            !SourceMatchKey.isMatchable(key) || !keys.contains(key)
+        }
+        let spotify = songs.filter { isNew(SourceMatchKey.track(artist: $0.artist, title: $0.title), in: trackKeys) }
+            .map(LibrarySearchMatch.song)
+            + albums.filter { isNew(SourceMatchKey.album(artist: $0.artist, title: $0.name), in: albumKeys) }
+            .map(LibrarySearchMatch.spotifyAlbum)
+        var seen = Set<String>()
+        let combined = (matches + spotify).filter { seen.insert($0.id).inserted }
+        return combined.enumerated().sorted { l, r in
+            let a = score(l.element, query: query), b = score(r.element, query: query)
+            if a != b { return a > b }
+            if l.element.isSpotify != r.element.isSpotify { return !l.element.isSpotify }
+            return l.offset < r.offset
+        }.map(\.element)
     }
 
     static func score(_ match: LibrarySearchMatch, query: String) -> Int {

@@ -148,6 +148,15 @@ private struct SearchMatchRow: View {
                 AlbumRow(albumId: album.id, name: album.name, artist: album.artist,
                          year: album.year, coverArtId: album.coverArt)
             }
+        case .spotifyAlbum(let album):
+            #if canImport(GuteMusikEngine)
+            NavigationLink(value: SpotifyDestination.album(id: album.id, name: album.name, coverArtId: album.coverArtId)) {
+                SpotifyCollectionRow(title: album.name, subtitle: "Spotify · \(album.artist)",
+                                     coverArtId: album.coverArtId, systemImage: "square.stack")
+            }
+            #else
+            EmptyView()
+            #endif
         case .artist(let artist):
             MusicArtistLink(artist: artist) { ArtistRow(artist: artist) }
         case .playlist(let playlist):

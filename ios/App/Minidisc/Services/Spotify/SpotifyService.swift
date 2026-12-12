@@ -200,6 +200,19 @@ final class SpotifyService {
         return tracks.compactMap { $0.displayable(album: album) }
     }
 
+    /// `search` for the library search screen; empty when Spotify isn't connected.
+    nonisolated func searchSummary(_ query: String) async throws -> SpotifySearchSummary {
+        guard SpotifyBridge.shared.client?.isLoggedIn() == true else { return SpotifySearchSummary() }
+        let found = try await search(query)
+        return SpotifySearchSummary(
+            songs: found.songs,
+            albums: found.albums.compactMap { album in
+                guard let name = album.name else { return nil }
+                return SpotifyAlbumSummary(id: album.id, name: name, artist: album.artistLine, coverArtId: album.coverArtId)
+            }
+        )
+    }
+
     nonisolated func search(_ query: String) async throws -> SpotifySearchResults {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !q.isEmpty else { return SpotifySearchResults() }
