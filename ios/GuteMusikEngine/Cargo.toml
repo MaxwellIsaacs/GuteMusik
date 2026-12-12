@@ -10,13 +10,9 @@ license = "GPL-3.0-only"
 name = "gutemusik_engine"
 crate-type = ["staticlib", "cdylib", "lib"]
 
-[[bin]]
-name = "uniffi-bindgen"
-path = "uniffi-bindgen.rs"
-
 [dependencies]
 erggoed-audio-engine = { path = "../../src-tauri/crates/erggoed-audio-engine", default-features = false }
-uniffi = { version = "0.29", features = ["cli"] }
+uniffi = "0.29"
 thiserror = "1"
 log = "0.4"
 # Spotify (see src/spotify.rs). librespot's defaults: rodio output, native-tls
@@ -34,6 +30,13 @@ url = "2"
 # Rust and librespot logs go to the iPhone's system log (Console / idevicesyslog).
 [target.'cfg(target_vendor = "apple")'.dependencies]
 oslog = "0.2"
+
+# CI builds (ios.yml): optimised, but no fat LTO, so librespot compiles in a
+# fraction of the time. Local and release builds keep the release profile.
+[profile.ci]
+inherits = "release"
+lto = false
+codegen-units = 16
 
 [profile.release]
 lto = true

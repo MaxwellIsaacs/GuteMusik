@@ -1,0 +1,16 @@
+[package]
+name = "gutemusik-uniffi-bindgen"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "uniffi-bindgen for GuteMusikEngine, kept out of the engine crate so building it doesn't compile librespot for the host"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/main.rs"
+
+[dependencies]
+# Must match the engine's uniffi version (see ../Cargo.lock).
+uniffi = { version = "=0.29.5", features = ["cli"] }
+
+[workspace]

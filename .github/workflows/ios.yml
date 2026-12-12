@@ -32,12 +32,42 @@ jobs:
           sudo xcode-select -s "$latest"
           xcodebuild -version
 
-      - uses: Swatinem/rust-cache@v2
+      # The built engine is reused as long as no Rust input changed, so a
+      # Swift-only push skips the Rust build entirely.
+      - name: Restore the built engine
+        id: engine
+        uses: actions/cache/restore@v4
         with:
-          workspaces: ios/GuteMusikEngine
+          path: |
+            ios/GuteMusikEngine/build/gutemusik_engineFFI.xcframework
+            ios/GuteMusikEngine/Sources/GuteMusikEngine/gutemusik_engine.swift
+          key: engine-${{ hashFiles('ios/GuteMusikEngine/src/**', 'ios/GuteMusikEngine/Cargo.toml', 'ios/GuteMusikEngine/Cargo.lock', 'ios/GuteMusikEngine/vendor/**', 'ios/GuteMusikEngine/bindgen/**', 'ios/GuteMusikEngine/build-xcframework.sh', 'src-tauri/crates/erggoed-audio-engine/**') }}
 
+      - uses: Swatinem/rust-cache@v2
+        if: steps.engine.outputs.cache-hit != 'true'
+        with:
+          workspaces: |
+            ios/GuteMusikEngine
+            ios/GuteMusikEngine/bindgen
+          cache-on-failure: true
+
+      # Device slice only (all an .ipa needs) and the "ci" profile (no fat LTO).
       - name: Build the Rust engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        env:
+          TARGETS: aarch64-apple-ios
+          PROFILE: ci
         run: ios/GuteMusikEngine/build-xcframework.sh
+
+      # Saved right away, so a failing app build doesn't throw the engine away.
+      - name: Save the built engine
+        if: steps.engine.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ios/GuteMusikEngine/build/gutemusik_engineFFI.xcframework
+            ios/GuteMusikEngine/Sources/GuteMusikEngine/gutemusik_engine.swift
+          key: ${{ steps.engine.outputs.cache-primary-key }}
 
       - name: Build the app (unsigned)
         working-directory: ios/App
