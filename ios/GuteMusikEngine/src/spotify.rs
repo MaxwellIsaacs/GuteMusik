@@ -364,7 +364,9 @@ async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), Engine
         ..Default::default()
     };
     let player = Player::new(config, session.clone(), mixer.get_soft_volume(), move || {
-        backend(None, AudioFormat::default())
+        // cpal's iOS (CoreAudio RemoteIO) output only takes 32-bit float; the
+        // default S16 sink fails to open there, so nothing ever plays.
+        backend(None, AudioFormat::F32)
     });
     play.generation += 1;
     let generation = play.generation;

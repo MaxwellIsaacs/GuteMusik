@@ -14,7 +14,7 @@ use erggoed_audio_engine::state::TrackInfo;
 
 uniffi::setup_scaffolding!("gutemusik_engine");
 
-mod spotify;
+pub mod spotify;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum EngineError {
