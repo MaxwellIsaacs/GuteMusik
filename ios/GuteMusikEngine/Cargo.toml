@@ -12,6 +12,9 @@ crate-type = ["staticlib", "cdylib", "lib"]
 
 [dependencies]
 erggoed-audio-engine = { path = "../../src-tauri/crates/erggoed-audio-engine", default-features = false }
+# The desktop app's library: snapshots, Navidrome + Spotify merge, search (src/library.rs).
+erggoed-library = { path = "../../src-tauri/crates/erggoed-library" }
+serde = { version = "1", features = ["derive"] }
 uniffi = "0.29"
 thiserror = "1"
 log = "0.4"

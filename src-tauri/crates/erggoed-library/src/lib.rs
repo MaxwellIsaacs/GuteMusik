@@ -1,9 +1,14 @@
-//! The library lives in Rust: per-source snapshots (Navidrome, Spotify) are
-//! fetched here on a shared keep-alive client, merged/deduped here, persisted
-//! as JSON snapshots under app_data/library/, and served to the webview as one
-//! ready-to-render payload. Startup shows the last snapshot instantly and a
-//! background sync emits `library:updated` (payload: the source id) when fresh
-//! data lands; the frontend then re-reads `library_get`.
+//! GuteMusik's library, shared by the desktop app (src-tauri, through Tauri
+//! commands) and the iOS engine (ios/GuteMusikEngine, through uniffi).
+//!
+//! Per-source snapshots (Navidrome, Spotify) are fetched here on a shared
+//! keep-alive client, merged/deduped here, persisted as JSON snapshots under
+//! the host's data dir, and served as one ready-to-render payload. Startup
+//! shows the last snapshot instantly and a background sync reports each source
+//! through the host's `on_updated` callback when fresh data lands.
+//!
+//! The host supplies what differs per platform: the data dir, the HTTP client,
+//! a Spotify Web API getter (it owns the tokens), and the update callback.
 
 pub mod merge;
 pub mod model;
@@ -19,14 +24,15 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
-use tauri::{Emitter, Manager};
+use std::future::Future;
 
-use crate::spotify::SpotifyState;
+use serde_json::Value;
 use merge::{merge_albums, merge_artists, merge_search, merge_tracks};
 use model::{Album, Artist, Playlist, SearchResults, SourceId, SourceSnapshot, Track};
 use search::SearchIndex;
 use subsonic::{SubsonicClient, SubsonicConfig};
 
+/// The desktop app's event name for a source update.
 pub const UPDATED_EVENT: &str = "library:updated";
 /// Order in which the Navidrome album wall is listed (what ServerContext used).
 const NAVIDROME_ALBUM_ORDER: &str = "newest";
@@ -178,13 +184,9 @@ pub fn apply_spotify_album_save(snap: &mut SourceSnapshot, id: &str, liked: bool
 }
 
 impl LibraryState {
-    /// Loads the persisted snapshots. Cheap: two small JSON files.
-    pub fn load(app: &tauri::AppHandle) -> SharedLibraryState {
-        let dir = app
-            .path()
-            .app_data_dir()
-            .map(|d| d.join("library"))
-            .unwrap_or_else(|_| PathBuf::from("library"));
+    /// Opens the library kept under `dir` and loads its persisted snapshots.
+    /// Cheap: two small JSON files.
+    pub fn open(dir: PathBuf) -> SharedLibraryState {
         let _ = std::fs::create_dir_all(&dir);
         let t0 = Instant::now();
         let mut snapshots = HashMap::new();
@@ -202,8 +204,8 @@ impl LibraryState {
             inner: RwLock::new(Inner { snapshots, ..Default::default() }),
             dir,
         }));
-        // Pre-merge off the setup thread so the webview's first `library_get`
-        // is a cache hit for whichever source set it asks for.
+        // Pre-merge off the caller's thread so the host's first `get` is a
+        // cache hit for whichever source set it asks for.
         let warm = st.clone();
         std::thread::spawn(move || {
             let have = |s| warm.inner.read().snapshots.contains_key(&s);
@@ -322,14 +324,12 @@ async fn fetch_navidrome(
     Ok(snap)
 }
 
-async fn fetch_spotify(
-    app: &tauri::AppHandle,
-    sp: &SpotifyState,
-    prev: Option<SourceSnapshot>,
-    scope: SyncScope,
-) -> Result<SourceSnapshot, String> {
+async fn fetch_spotify<F, Fut>(get: &F, prev: Option<SourceSnapshot>, scope: SyncScope) -> Result<SourceSnapshot, String>
+where
+    F: Fn(String) -> Fut,
+    Fut: Future<Output = Result<Value, String>>,
+{
     let t0 = Instant::now();
-    let get = |path: String| async move { crate::spotify::api_get(app, sp, &path).await };
     let mut snap = prev.unwrap_or_default();
     match scope {
         SyncScope::All => {
@@ -361,190 +361,160 @@ async fn fetch_spotify(
     Ok(snap)
 }
 
-// ─── Commands ───────────────────────────────────────────────────────────────
+// ─── Operations ─────────────────────────────────────────────────────────────
+//
+// What a host exposes. `spotify_get` fetches a Web API path (or a full `next`
+// URL) as JSON with the host's Spotify login; `on_updated` hears each source
+// whose snapshot a sync replaced.
 
-/// Point the Rust library at a Subsonic server (pings it first). Replaces the
-/// cached Navidrome snapshot if it belongs to another server/account.
-#[tauri::command]
-pub async fn library_subsonic_connect(
-    state: tauri::State<'_, SharedLibraryState>,
-    url: String,
-    username: String,
-    password: String,
-) -> Result<(), String> {
-    let cfg = SubsonicConfig { url, username, password };
-    let client = SubsonicClient::new(cfg.clone(), crate::http::client().clone());
-    let t0 = Instant::now();
-    client.ping().await?;
-    log::info!("library: subsonic ping {:?}", t0.elapsed());
-    let stale = {
-        let mut g = state.inner.write();
-        g.subsonic = Some(client);
-        g.snapshots.get(&SourceId::Navidrome).is_some_and(|s| s.key != cfg.key())
-    };
-    if stale {
-        state.drop_snapshot(SourceId::Navidrome);
-    }
-    Ok(())
-}
-
-#[tauri::command]
-pub async fn library_subsonic_disconnect(state: tauri::State<'_, SharedLibraryState>) -> Result<(), String> {
-    state.inner.write().subsonic = None;
-    state.drop_snapshot(SourceId::Navidrome);
-    Ok(())
-}
-
-/// Forget the Spotify snapshot (on logout).
-#[tauri::command]
-pub async fn library_spotify_forget(state: tauri::State<'_, SharedLibraryState>) -> Result<(), String> {
-    state.drop_snapshot(SourceId::Spotify);
-    Ok(())
-}
-
-/// The merged library from the in-memory snapshots. Never touches the network.
-#[tauri::command]
-pub async fn library_get(state: tauri::State<'_, SharedLibraryState>, enabled: Enabled) -> Result<Library, String> {
-    let lib = state.merged(enabled).0;
-    log::info!(
-        "library: get {enabled:?} -> {} albums at +{}ms since launch",
-        lib.albums.len(),
-        crate::since_start().as_millis()
-    );
-    Ok((*lib).clone())
-}
-
-/// Refresh the enabled sources (concurrently), persist, emit `library:updated`
-/// as each source lands, and return the merged result. A failing source keeps
-/// its previous snapshot and is reported in `errors`.
-#[tauri::command]
-pub async fn library_sync(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SharedLibraryState>,
-    spotify: tauri::State<'_, SpotifyState>,
-    enabled: Enabled,
-    scope: Option<SyncScope>,
-) -> Result<Library, String> {
-    let scope = scope.unwrap_or_default();
-    let t0 = Instant::now();
-    let st = state.inner();
-    let prev = |src| st.inner.read().snapshots.get(&src).cloned();
-
-    let nav_task = async {
-        if !enabled.navidrome {
-            return None;
-        }
-        let Some(client) = st.subsonic() else {
-            return Some(Err("Navidrome is not connected".to_string()));
+impl LibraryState {
+    /// Point the library at a Subsonic server (pings it first). Replaces the
+    /// cached Navidrome snapshot if it belongs to another server/account.
+    pub async fn subsonic_connect(&self, cfg: SubsonicConfig, http: reqwest::Client) -> Result<(), String> {
+        let client = SubsonicClient::new(cfg.clone(), http);
+        let t0 = Instant::now();
+        client.ping().await?;
+        log::info!("library: subsonic ping {:?}", t0.elapsed());
+        let stale = {
+            let mut g = self.inner.write();
+            g.subsonic = Some(client);
+            g.snapshots.get(&SourceId::Navidrome).is_some_and(|s| s.key != cfg.key())
         };
-        let r = fetch_navidrome(&client, prev(SourceId::Navidrome), scope).await;
-        if let Ok(snap) = &r {
-            st.put_snapshot(SourceId::Navidrome, snap.clone());
-            let _ = app.emit(UPDATED_EVENT, SourceId::Navidrome);
+        if stale {
+            self.drop_snapshot(SourceId::Navidrome);
         }
-        Some(r.map(|_| ()))
-    };
-    let sp_task = async {
-        if !enabled.spotify {
-            return None;
-        }
-        let r = fetch_spotify(&app, spotify.inner(), prev(SourceId::Spotify), scope).await;
-        if let Ok(snap) = &r {
-            st.put_snapshot(SourceId::Spotify, snap.clone());
-            let _ = app.emit(UPDATED_EVENT, SourceId::Spotify);
-        }
-        Some(r.map(|_| ()))
-    };
-    let (nav, sp) = tokio::join!(nav_task, sp_task);
-
-    let mut lib = (*st.merged(enabled).0).clone();
-    for (label, r) in [("Navidrome", nav), ("Spotify", sp)] {
-        if let Some(Err(e)) = r {
-            log::warn!("library: {label} sync failed: {e}");
-            lib.errors.push(format!("{label}: {e}"));
-        }
+        Ok(())
     }
-    log::info!("library: sync {scope:?} {enabled:?} done in {:?}", t0.elapsed());
-    Ok(lib)
-}
 
-/// Instant search over the cached, merged library.
-#[tauri::command]
-pub async fn library_search_local(
-    state: tauri::State<'_, SharedLibraryState>,
-    enabled: Enabled,
-    query: String,
-) -> Result<SearchResults, String> {
-    let t0 = Instant::now();
-    let (_, idx) = state.merged(enabled);
-    let r = idx.search(&query);
-    log::debug!("library: local search {query:?} in {:?}", t0.elapsed());
-    Ok(r)
-}
+    pub fn subsonic_disconnect(&self) {
+        self.inner.write().subsonic = None;
+        self.drop_snapshot(SourceId::Navidrome);
+    }
 
-/// Remote search on every enabled source concurrently, merged, plus local hits
-/// the remote did not return. A failing source contributes nothing.
-#[tauri::command]
-pub async fn library_search(
-    app: tauri::AppHandle,
-    state: tauri::State<'_, SharedLibraryState>,
-    spotify: tauri::State<'_, SpotifyState>,
-    enabled: Enabled,
-    query: String,
-) -> Result<SearchResults, String> {
-    let t0 = Instant::now();
-    let st = state.inner();
-    let nav = async {
-        match (enabled.navidrome, st.subsonic()) {
-            (true, Some(c)) => c.search(&query).await.unwrap_or_default(),
-            _ => SearchResults::default(),
-        }
-    };
-    let sp = async {
-        if !enabled.spotify {
-            return SearchResults::default();
-        }
-        let (app, sp) = (&app, spotify.inner());
-        let get = |path: String| async move { crate::spotify::api_get(app, sp, &path).await };
-        spotify_src::search(&get, &query).await.unwrap_or_default()
-    };
-    let (nav, sp) = tokio::join!(nav, sp);
-    let remote = merge_search(&nav, &sp);
-    let local = st.merged(enabled).1.search(&query);
-    log::info!("library: remote search {query:?} in {:?}", t0.elapsed());
-    Ok(combine_search(&local, remote))
-}
+    /// Forget the Spotify snapshot (on logout).
+    pub fn spotify_forget(&self) {
+        self.drop_snapshot(SourceId::Spotify);
+    }
 
-/// Optimistic like/unlike applied to the owning source's snapshot.
-#[tauri::command]
-pub async fn library_set_liked(
-    state: tauri::State<'_, SharedLibraryState>,
-    id: String,
-    liked: bool,
-    album: Option<Album>,
-) -> Result<(), String> {
-    let src = model::source_of_id(&id);
-    let updated = {
-        let g = state.inner.read();
-        g.snapshots.get(&src).cloned().map(|mut s| {
-            apply_liked(&mut s, &id, liked);
-            if src == SourceId::Spotify {
-                apply_spotify_album_save(&mut s, &id, liked, album);
+    /// The merged library from the in-memory snapshots. Never touches the network.
+    pub fn get(&self, enabled: Enabled) -> Library {
+        (*self.merged(enabled).0).clone()
+    }
+
+    /// Refresh the enabled sources (concurrently), persist, call `on_updated`
+    /// as each source lands, and return the merged result. A failing source
+    /// keeps its previous snapshot and is reported in `errors`.
+    pub async fn sync<F, Fut>(
+        &self,
+        enabled: Enabled,
+        scope: SyncScope,
+        spotify_get: &F,
+        on_updated: impl Fn(SourceId),
+    ) -> Library
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
+        let t0 = Instant::now();
+        let prev = |src| self.inner.read().snapshots.get(&src).cloned();
+
+        let nav_task = async {
+            if !enabled.navidrome {
+                return None;
             }
-            s
-        })
-    };
-    if let Some(s) = updated {
-        state.put_snapshot(src, s);
-    }
-    Ok(())
-}
+            let Some(client) = self.subsonic() else {
+                return Some(Err("Navidrome is not connected".to_string()));
+            };
+            let r = fetch_navidrome(&client, prev(SourceId::Navidrome), scope).await;
+            if let Ok(snap) = &r {
+                self.put_snapshot(SourceId::Navidrome, snap.clone());
+                on_updated(SourceId::Navidrome);
+            }
+            Some(r.map(|_| ()))
+        };
+        let sp_task = async {
+            if !enabled.spotify {
+                return None;
+            }
+            let r = fetch_spotify(spotify_get, prev(SourceId::Spotify), scope).await;
+            if let Ok(snap) = &r {
+                self.put_snapshot(SourceId::Spotify, snap.clone());
+                on_updated(SourceId::Spotify);
+            }
+            Some(r.map(|_| ()))
+        };
+        let (nav, sp) = futures_util::future::join(nav_task, sp_task).await;
 
-/// Stream URL for a Navidrome track id, built in Rust so the frontend need not
-/// hold the password.
-#[tauri::command]
-pub async fn library_stream_url(state: tauri::State<'_, SharedLibraryState>, id: String) -> Result<String, String> {
-    state.subsonic().map(|c| c.stream_url(&id)).ok_or_else(|| "Navidrome is not connected".into())
+        let mut lib = (*self.merged(enabled).0).clone();
+        for (label, r) in [("Navidrome", nav), ("Spotify", sp)] {
+            if let Some(Err(e)) = r {
+                log::warn!("library: {label} sync failed: {e}");
+                lib.errors.push(format!("{label}: {e}"));
+            }
+        }
+        log::info!("library: sync {scope:?} {enabled:?} done in {:?}", t0.elapsed());
+        lib
+    }
+
+    /// Instant search over the cached, merged library.
+    pub fn search_local(&self, enabled: Enabled, query: &str) -> SearchResults {
+        let t0 = Instant::now();
+        let r = self.merged(enabled).1.search(query);
+        log::debug!("library: local search {query:?} in {:?}", t0.elapsed());
+        r
+    }
+
+    /// Remote search on every enabled source concurrently, merged, plus local
+    /// hits the remote did not return. A failing source contributes nothing.
+    pub async fn search<F, Fut>(&self, enabled: Enabled, query: &str, spotify_get: &F) -> SearchResults
+    where
+        F: Fn(String) -> Fut,
+        Fut: Future<Output = Result<Value, String>>,
+    {
+        let t0 = Instant::now();
+        let nav = async {
+            match (enabled.navidrome, self.subsonic()) {
+                (true, Some(c)) => c.search(query).await.unwrap_or_default(),
+                _ => SearchResults::default(),
+            }
+        };
+        let sp = async {
+            if !enabled.spotify {
+                return SearchResults::default();
+            }
+            let get = |path: String| spotify_get(path);
+            spotify_src::search(&get, query).await.unwrap_or_default()
+        };
+        let (nav, sp) = futures_util::future::join(nav, sp).await;
+        let remote = merge_search(&nav, &sp);
+        let local = self.merged(enabled).1.search(query);
+        log::info!("library: remote search {query:?} in {:?}", t0.elapsed());
+        combine_search(&local, remote)
+    }
+
+    /// Optimistic like/unlike applied to the owning source's snapshot.
+    pub fn set_liked(&self, id: &str, liked: bool, album: Option<Album>) {
+        let src = model::source_of_id(id);
+        let updated = {
+            let g = self.inner.read();
+            g.snapshots.get(&src).cloned().map(|mut s| {
+                apply_liked(&mut s, id, liked);
+                if src == SourceId::Spotify {
+                    apply_spotify_album_save(&mut s, id, liked, album);
+                }
+                s
+            })
+        };
+        if let Some(s) = updated {
+            self.put_snapshot(src, s);
+        }
+    }
+
+    /// Stream URL for a Navidrome track id, built here so the UI need not hold
+    /// the password.
+    pub fn stream_url(&self, id: &str) -> Result<String, String> {
+        self.subsonic().map(|c| c.stream_url(id)).ok_or_else(|| "Navidrome is not connected".into())
+    }
 }
 
 #[cfg(test)]

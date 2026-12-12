@@ -121,6 +121,7 @@ dependencies = [
  "crossbeam-channel",
  "dirs",
  "erggoed-audio-engine",
+ "erggoed-library",
  "futures-util",
  "id3",
  "librespot-core",
@@ -1481,6 +1482,22 @@ dependencies = [
  "serde_json",
  "symphonia",
  "tauri",
+]
+
+[[package]]
+name = "erggoed-library"
+version = "0.1.0"
+dependencies = [
+ "futures-util",
+ "log",
+ "parking_lot",
+ "regex",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "tokio",
+ "unicode-normalization",
+ "url",
 ]
 
 [[package]]

@@ -59,7 +59,7 @@ pub fn run() {
                 .expect("Failed to initialize audio engine");
             app.manage(engine);
             app.manage(spotify::SpotifyState::default());
-            app.manage(library::LibraryState::load(app.handle()));
+            app.manage(library::load(app.handle()));
             app.manage(media::MediaState::new(app.handle().clone()));
 
             #[cfg(feature = "plugins")]

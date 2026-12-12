@@ -1,0 +1,23 @@
+[package]
+name = "erggoed-library"
+version = "0.1.0"
+edition = "2021"
+description = "GuteMusik's merged Navidrome + Spotify library: snapshots, merge, search."
+
+# Host-neutral: no Tauri. The desktop app wraps it in Tauri commands
+# (src-tauri/src/library.rs); the iOS engine exposes it through uniffi.
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+log = "0.4"
+tokio = { version = "1", features = ["macros"] }
+parking_lot = "0.12"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"] }
+regex = "1"
+unicode-normalization = "0.1"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+url = "2"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
