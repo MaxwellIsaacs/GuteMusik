@@ -59,3 +59,4 @@ sysinfo = { path = "vendor/sysinfo" }
 # presents itself to Spotify as Linux, the platform the desktop app's working
 # playback uses. As iPhone, every access point answers TryAnotherAP.
 librespot-core = { path = "vendor/librespot-core" }
+librespot-playback = { path = "vendor/librespot-playback" }

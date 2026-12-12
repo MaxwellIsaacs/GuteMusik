@@ -67,6 +67,11 @@ const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
 // cold start seen on the phone over cellular was ~6 s (2026-12-12 syslog:
 // reconnect 2.0 s + metadata 2.0 s + first audio 1.8 s); twice that leaves room.
 const LOAD_STALL: Duration = Duration::from_secs(12);
+// policy: a session younger than this is kept when the app comes to the
+// foreground. Launch fires both the startup warm-up and the foreground refresh
+// within ~1 s (2026-12-12 syslog: two connects per launch); iOS only kills the
+// connection after the app has been suspended, which takes longer than this.
+const SESSION_FRESH: Duration = Duration::from_secs(60);
 const PLAY_FAILED: &str = "Spotify could not play this track";
 const LOGIN_PAGE: &str = "<!doctype html><html><head><meta name=viewport content=\"width=device-width\"></head><body style=\"font-family:-apple-system,sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh;text-align:center\"><h2>GuteMusik is connected to Spotify.</h2></body></html>";
 
@@ -151,6 +156,7 @@ struct Live {
     mixer: Arc<SoftMixer>,
     /// Bumped per session so stale event loops stop.
     generation: u64,
+    connected_at: Instant,
 }
 
 #[derive(Default)]
@@ -445,7 +451,7 @@ async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), Engine
     play.generation += 1;
     let generation = play.generation;
     spawn_event_loop(shared.clone(), player.get_player_event_channel(), generation);
-    play.live = Some(Live { session, player, mixer, generation });
+    play.live = Some(Live { session, player, mixer, generation, connected_at: Instant::now() });
     apply_volume(play);
     Ok(())
 }
@@ -766,6 +772,9 @@ impl SpotifyClient {
         self.rt.spawn(async move {
             let mut play = shared.play.lock().await;
             if play.is_playing || play.is_loading {
+                return;
+            }
+            if play.live.as_ref().is_some_and(|l| !l.session.is_invalid() && l.connected_at.elapsed() < SESSION_FRESH) {
                 return;
             }
             drop_live(&mut play);
