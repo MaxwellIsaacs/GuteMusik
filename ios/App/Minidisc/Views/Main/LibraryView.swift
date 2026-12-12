@@ -98,11 +98,16 @@ struct LibraryView: View {
                 if !visiblePinnedItems.isEmpty {
                     pinnedSection
                 }
+                // Natural height: ContentUnavailableView otherwise sizes to the scroll view's
+                // visible area, which changes as the large title collapses, so the page
+                // re-lays out and drifts down on its own.
                 if container?.serverState.activeServer == nil && container?.localMusic.snapshot.tracks.isEmpty != false {
                     MusicLibraryEmptyView()
+                        .fixedSize(horizontal: false, vertical: true)
                 } else if !isOnline && container?.offlineLibrary.snapshot.songs.isEmpty != false
                     && container?.localMusic.snapshot.tracks.isEmpty != false {
                     OfflineBrowsingEmptyView()
+                        .fixedSize(horizontal: false, vertical: true)
                 }
                 librarySection
                 recentlySection
