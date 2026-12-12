@@ -1,9 +1,0 @@
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-playback-0.8.0/target/debug/deps/librespot_audio-f544c8d46292ea1d.d: /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/lib.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/decrypt.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/mod.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/receive.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/range_set.rs
-
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-playback-0.8.0/target/debug/deps/liblibrespot_audio-f544c8d46292ea1d.rmeta: /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/lib.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/decrypt.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/mod.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/receive.rs /home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/range_set.rs
-
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/lib.rs:
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/decrypt.rs:
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/mod.rs:
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/fetch/receive.rs:
-/home/max/.cargo/registry/src/index.crates.io-1949cf8c6b5b557f/librespot-audio-0.8.0/src/range_set.rs:

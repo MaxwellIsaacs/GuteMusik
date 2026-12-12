@@ -1,2 +1,4 @@
 /target
 /build
+# Build output from vendored crates (copied in by accident once).
+vendor/*/target/
