@@ -12,6 +12,8 @@ nonisolated enum MediaSource: Sendable {
     /// not cacheable. Custom headers may be required when the radio host is reached
     /// via the user's Navidrome reverse proxy.
     case liveStream(URL, customHeaders: [String: String], stationId: String)
+    /// Spotify track ("spotify:track:…"), played by librespot inside RustAudioEngine.
+    case spotify(URL)
 
     var url: URL {
         switch self {
@@ -21,14 +23,14 @@ nonisolated enum MediaSource: Sendable {
             return file.url
         case .downloaded(let url), .cached(let url):
             return url
-        case .stream(let url, _), .liveStream(let url, _, _):
+        case .stream(let url, _), .liveStream(let url, _, _), .spotify(let url):
             return url
         }
     }
 
     var customHeaders: [String: String] {
         switch self {
-        case .downloaded, .cached, .localFile, .seekBuffer:
+        case .downloaded, .cached, .localFile, .seekBuffer, .spotify:
             return [:]
         case .stream(_, let headers), .liveStream(_, let headers, _):
             return headers

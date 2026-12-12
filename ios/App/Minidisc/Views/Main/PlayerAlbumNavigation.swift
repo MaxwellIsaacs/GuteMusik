@@ -9,7 +9,7 @@ nonisolated struct PlayerAlbumDestination: Hashable, Sendable {
 
     init?(track: DisplayableSong?, serverID: UUID?, isLiveStream: Bool,
           isOnline: Bool, offlineAlbumIDs: Set<String>) {
-        guard !isLiveStream, let track, !track.isLocalFile,
+        guard !isLiveStream, let track, !track.isOffServer,
               let serverID, let albumID = track.albumId, !albumID.isEmpty,
               isOnline || offlineAlbumIDs.contains(albumID) else { return nil }
         self.serverID = serverID
@@ -22,7 +22,7 @@ nonisolated struct PlayerAlbumDestination: Hashable, Sendable {
 /// Presentation bookkeeping only; the existing navigation paths still own the back stacks.
 @MainActor
 final class PlayerAlbumNavigation {
-    enum Tab: String, Hashable, CaseIterable { case home, discover, library, lidarr, spotify, search }
+    enum Tab: String, Hashable, CaseIterable { case home, discover, library, lidarr, search }
     enum Action: Equatable { case reveal(Tab), push(Tab) }
 
     private struct VisibleAlbum {

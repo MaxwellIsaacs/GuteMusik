@@ -1,37 +1,46 @@
-//! Spotify for the iOS app: sign-in, Web API calls and librespot playback.
+//! Spotify for the iOS app: login, Web API calls and librespot playback.
 //!
-//! Mirrors `src-tauri/src/spotify.rs` without Tauri. The desktop opens a
-//! browser and listens on 127.0.0.1:8898; here Swift shows the sign-in page in
-//! a web view, catches the redirect to that address and hands it back to
-//! `finish_login`, so nothing listens on a port.
+//! Ported from the desktop app's `src-tauri/src/spotify.rs`. Two OAuth logins,
+//! as on desktop: GuteMusik's own Spotify app for the Web API (library, search)
+//! and librespot's keymaster id for the streaming session, because Spotify's
+//! track endpoints only accept sessions opened with that id.
 //!
-//! Two logins, as on the desktop: the user's own Spotify app (client ID) for
-//! the Web API, and librespot's client ID for the streaming session.
+//! Login on a phone has no system browser to hand off to, so the flow is split:
+//! `begin_login` binds the redirect listener on 127.0.0.1:8898 and returns the
+//! consent URL, Swift shows it in an `ASWebAuthenticationSession`, and
+//! `finish_login` waits for Spotify's redirect to reach the listener.
+//!
+//! Every callback to Swift goes through one plain thread, never a tokio worker,
+//! so Swift may call straight back into this object from a callback.
 
-use std::future::Future;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
 use std::path::PathBuf;
-use std::sync::{Arc, LazyLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use librespot_core::{authentication::Credentials, config::SessionConfig, session::Session, SpotifyUri};
 use librespot_playback::{
     audio_backend,
-    config::{AudioFormat, Bitrate, NormalisationType, PlayerConfig, VolumeCtrl},
+    config::{AudioFormat, Bitrate, PlayerConfig},
     mixer::{softmixer::SoftMixer, Mixer, MixerConfig},
-    player::{Player, PlayerEvent},
+    player::{Player, PlayerEvent, PlayerEventChannel},
 };
-use rand::Rng;
 use sha2::Digest;
 use tokio::sync::Mutex;
 
-use crate::{EngineError, EngineListener, EngineState};
+use crate::{EngineError, EngineState};
 
-/// librespot's client ID. Spotify only serves tracks to sessions opened with it.
+const API_CLIENT_ID: &str = "2c36fc9b2c3f4e45ae9002e2e72c9ec2";
+/// librespot's client id; see the module docs.
 const STREAM_CLIENT_ID: &str = "65b708073fc0480ea92a077233ca87bd";
-/// Same redirect as the desktop app, so the user's Spotify app needs no change.
-pub const REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
-const STREAM_SCOPES: &[&str] = &["streaming"];
+const REDIRECT_URI: &str = "http://127.0.0.1:8898/login";
+const REDIRECT_ADDR: &str = "127.0.0.1:8898";
+const AUTHORIZE_URL: &str = "https://accounts.spotify.com/authorize";
+const TOKEN_URL: &str = "https://accounts.spotify.com/api/token";
 const API_SCOPES: &[&str] = &[
     "user-read-private",
     "user-read-email",
@@ -43,714 +52,759 @@ const API_SCOPES: &[&str] = &[
     "user-top-read",
     "user-read-recently-played",
 ];
-const CLIENT_ID_FILE: &str = "client_id";
-const NO_CLIENT_ID: &str = "Add your Spotify app's client ID first";
-const PLAY_FAILED: &str = "Spotify could not play this track";
-// policy: retries for one Web API call after HTTP 429, and the longest wait we accept.
+const STREAM_SCOPES: &[&str] = &["streaming"];
+// policy: how long finish_login waits for the redirect before giving up. Config
+// policy for this app, not an observed Spotify number.
+const LOGIN_TIMEOUT: Duration = Duration::from_secs(300);
+// policy: refresh an access token this long before Spotify says it expires.
+const TOKEN_MARGIN: Duration = Duration::from_secs(60);
+// policy: retries of one Web API call after HTTP 429, and the longest
+// Retry-After we sleep for. Config policy, not observed Spotify numbers.
 const MAX_429_RETRIES: u32 = 2;
 const MAX_RETRY_AFTER: Duration = Duration::from_secs(30);
+const PLAY_FAILED: &str = "Spotify could not play this track";
+const LOGIN_PAGE: &str = "<!doctype html><html><head><meta name=viewport content=\"width=device-width\"></head><body style=\"font-family:-apple-system,sans-serif;background:#111;color:#eee;display:grid;place-items:center;height:90vh;text-align:center\"><h2>GuteMusik is connected to Spotify.</h2></body></html>";
 
-static RT: LazyLock<tokio::runtime::Runtime> = LazyLock::new(|| {
-    tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .thread_name("gutemusik-spotify")
-        .enable_all()
-        .build()
-        .expect("spotify runtime")
-});
-
-/// Runs `fut` on our tokio runtime (librespot needs one) and awaits it from Swift.
-async fn on_rt<T, F>(fut: F) -> Result<T, EngineError>
-where
-    T: Send + 'static,
-    F: Future<Output = Result<T, String>> + Send + 'static,
-{
-    RT.spawn(fut)
-        .await
-        .map_err(|e| EngineError::Failed { message: e.to_string() })?
-        .map_err(|message| EngineError::Failed { message })
+fn err(message: impl Into<String>) -> EngineError {
+    EngineError::Failed { message: message.into() }
 }
 
+/// Which of the two logins.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
 pub enum SpotifyLogin {
-    /// Library and search, through the user's own Spotify app.
-    Api,
-    /// Playback, through librespot's client ID.
-    Stream,
+    /// Web API: library, playlists, search.
+    Library,
+    /// librespot session: playback.
+    Playback,
 }
 
 impl SpotifyLogin {
+    fn client_id(self) -> &'static str {
+        match self {
+            SpotifyLogin::Library => API_CLIENT_ID,
+            SpotifyLogin::Playback => STREAM_CLIENT_ID,
+        }
+    }
+    fn scopes(self) -> &'static [&'static str] {
+        match self {
+            SpotifyLogin::Library => API_SCOPES,
+            SpotifyLogin::Playback => STREAM_SCOPES,
+        }
+    }
     fn file(self) -> &'static str {
         match self {
-            SpotifyLogin::Api => "refresh_token",
-            SpotifyLogin::Stream => "stream_refresh_token",
+            SpotifyLogin::Library => "refresh_token",
+            SpotifyLogin::Playback => "stream_refresh_token",
         }
     }
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SpotifyStatus {
-    pub api_signed_in: bool,
-    pub stream_signed_in: bool,
-    pub user: Option<String>,
-    pub client_id: Option<String>,
+/// Implemented in Swift.
+#[uniffi::export(with_foreign)]
+pub trait SpotifyListener: Send + Sync {
+    fn on_state(&self, state: EngineState);
+    fn on_track_ended(&self, track_id: String);
 }
 
-#[derive(Debug, Clone, uniffi::Record)]
-pub struct SpotifyTrack {
-    pub uri: String,
-    pub id: String,
-    pub title: String,
-    pub artist: String,
-    pub album: String,
-    pub duration_secs: f64,
-    pub artwork_url: Option<String>,
+enum Callback {
+    State(EngineState),
+    Ended(String),
 }
 
+#[derive(Clone)]
 struct Token {
     access: String,
     refresh: String,
     expires_at: Instant,
 }
 
-struct Pending {
-    kind: SpotifyLogin,
+struct PendingLogin {
+    which: SpotifyLogin,
+    listener: TcpListener,
     verifier: String,
     state: String,
+}
+
+#[derive(Default)]
+struct Tokens {
+    library: Option<Token>,
+    playback: Option<Token>,
+}
+
+impl Tokens {
+    fn slot(&mut self, which: SpotifyLogin) -> &mut Option<Token> {
+        match which {
+            SpotifyLogin::Library => &mut self.library,
+            SpotifyLogin::Playback => &mut self.playback,
+        }
+    }
 }
 
 struct Live {
     session: Session,
     player: Arc<Player>,
     mixer: Arc<SoftMixer>,
+    /// Bumped per session so stale event loops stop.
     generation: u64,
 }
 
-#[derive(Default, Clone)]
-struct PlayState {
+#[derive(Default)]
+struct Play {
+    live: Option<Live>,
     track_id: Option<String>,
+    uri: Option<SpotifyUri>,
     is_playing: bool,
     is_loading: bool,
-    position_secs: f64,
-    duration_secs: f64,
-    error: Option<String>,
-}
-
-struct Inner {
-    dir: PathBuf,
-    listener: Arc<dyn EngineListener>,
-    api: Option<Token>,
-    stream: Option<Token>,
-    pending: Option<Pending>,
-    user: Option<String>,
-    live: Option<Live>,
-    generation: u64,
-    state: PlayState,
+    position: f64,
+    duration: f64,
+    /// (position, when) while playing.
     anchor: Option<(f64, Instant)>,
+    error: Option<String>,
     volume: f32,
-    current_uri: Option<SpotifyUri>,
+    /// The current track already got its one reconnect-and-reload.
     retried: bool,
+    generation: u64,
 }
 
-type Shared = Arc<Mutex<Inner>>;
+impl Play {
+    fn snapshot(&mut self) -> EngineState {
+        if let (true, Some((pos, at))) = (self.is_playing, self.anchor) {
+            self.position = (pos + at.elapsed().as_secs_f64()).min(self.duration.max(0.0));
+        }
+        EngineState {
+            track_id: self.track_id.clone(),
+            is_playing: self.is_playing,
+            is_loading: self.is_loading,
+            position_secs: self.position,
+            duration_secs: self.duration,
+            volume: self.volume,
+            error: self.error.clone(),
+        }
+    }
+}
+
+struct Shared {
+    dir: PathBuf,
+    tokens: std::sync::Mutex<Tokens>,
+    pending: std::sync::Mutex<Option<PendingLogin>>,
+    cancel_login: AtomicBool,
+    play: Mutex<Play>,
+    callbacks: mpsc::Sender<Callback>,
+    http: reqwest::blocking::Client,
+}
 
 #[derive(uniffi::Object)]
 pub struct SpotifyClient {
-    inner: Shared,
+    rt: tokio::runtime::Runtime,
+    shared: Arc<Shared>,
+}
+
+fn random_string(len: usize) -> String {
+    use rand::Rng;
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
+    let mut rng = rand::thread_rng();
+    (0..len).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
+}
+
+fn pkce_challenge(verifier: &str) -> String {
+    base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()))
+}
+
+fn authorize_url(which: SpotifyLogin, challenge: &str, state: &str) -> String {
+    let mut url = url::Url::parse(AUTHORIZE_URL).expect("static url");
+    url.query_pairs_mut()
+        .append_pair("client_id", which.client_id())
+        .append_pair("response_type", "code")
+        .append_pair("redirect_uri", REDIRECT_URI)
+        .append_pair("code_challenge_method", "S256")
+        .append_pair("code_challenge", challenge)
+        .append_pair("state", state)
+        .append_pair("scope", &which.scopes().join(" "));
+    url.into()
+}
+
+/// `code` from a redirect request line's target ("/login?code=..&state=..").
+fn code_from_target(target: &str, expected_state: &str) -> Result<Option<String>, EngineError> {
+    let url = url::Url::parse(&format!("http://localhost{target}")).map_err(|e| err(e.to_string()))?;
+    if url.path() != "/login" {
+        return Ok(None);
+    }
+    let get = |k: &str| url.query_pairs().find(|(key, _)| key == k).map(|(_, v)| v.into_owned());
+    if let Some(e) = get("error") {
+        return Err(err(format!("Spotify login was refused: {e}")));
+    }
+    if get("state").as_deref() != Some(expected_state) {
+        return Err(err("Spotify login answered with the wrong state"));
+    }
+    Ok(get("code"))
+}
+
+fn retry_after(header: Option<&str>) -> Duration {
+    header
+        .and_then(|h| h.trim().parse::<u64>().ok())
+        .map(Duration::from_secs)
+        .unwrap_or(Duration::from_secs(1))
+        .min(MAX_RETRY_AFTER)
+}
+
+fn api_url(path: &str) -> String {
+    if path.starts_with("https://api.spotify.com/") {
+        path.to_string()
+    } else {
+        format!("https://api.spotify.com/v1{path}")
+    }
+}
+
+impl Shared {
+    fn token_path(&self, which: SpotifyLogin) -> PathBuf {
+        self.dir.join(which.file())
+    }
+
+    fn saved_refresh(&self, which: SpotifyLogin) -> Option<String> {
+        std::fs::read_to_string(self.token_path(which))
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+    }
+
+    /// Posts to Spotify's token endpoint and stores the result.
+    fn token_request(&self, which: SpotifyLogin, form: &[(&str, &str)], old_refresh: Option<&str>) -> Result<Token, EngineError> {
+        let resp = self.http.post(TOKEN_URL).form(form).send().map_err(|e| err(e.to_string()))?;
+        let status = resp.status();
+        let text = resp.text().map_err(|e| err(e.to_string()))?;
+        if !status.is_success() {
+            return Err(err(format!("Spotify login failed ({status}): {text}")));
+        }
+        let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| err(e.to_string()))?;
+        let access = v["access_token"].as_str().ok_or_else(|| err("Spotify sent no access token"))?;
+        let refresh = v["refresh_token"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .or(old_refresh)
+            .ok_or_else(|| err("Spotify sent no refresh token"))?
+            .to_string();
+        let expires = v["expires_in"].as_u64().unwrap_or(3600);
+        let _ = std::fs::write(self.token_path(which), &refresh);
+        let token = Token {
+            access: access.to_string(),
+            refresh,
+            expires_at: Instant::now() + Duration::from_secs(expires),
+        };
+        *self.tokens.lock().unwrap().slot(which) = Some(token.clone());
+        Ok(token)
+    }
+
+    /// A fresh access token, refreshed with the saved refresh token if needed.
+    fn access_token(&self, which: SpotifyLogin) -> Result<String, EngineError> {
+        let held = self.tokens.lock().unwrap().slot(which).clone();
+        if let Some(t) = &held {
+            if t.expires_at > Instant::now() + TOKEN_MARGIN {
+                return Ok(t.access.clone());
+            }
+        }
+        let refresh = held
+            .map(|t| t.refresh)
+            .or_else(|| self.saved_refresh(which))
+            .ok_or_else(|| err("Not logged in to Spotify"))?;
+        let token = self.token_request(
+            which,
+            &[
+                ("grant_type", "refresh_token"),
+                ("refresh_token", &refresh),
+                ("client_id", which.client_id()),
+            ],
+            Some(&refresh),
+        )?;
+        Ok(token.access)
+    }
+
+    fn emit(&self, play: &mut Play) {
+        let _ = self.callbacks.send(Callback::State(play.snapshot()));
+    }
+}
+
+fn drop_live(play: &mut Play) {
+    if let Some(live) = play.live.take() {
+        live.player.stop();
+        live.session.shutdown();
+    }
+}
+
+fn apply_volume(play: &Play) {
+    if let Some(live) = &play.live {
+        live.mixer.set_volume((play.volume.clamp(0.0, 1.0) * u16::MAX as f32) as u16);
+    }
+}
+
+async fn ensure_live(shared: &Arc<Shared>, play: &mut Play) -> Result<(), EngineError> {
+    if let Some(live) = &play.live {
+        if !live.session.is_invalid() {
+            return Ok(());
+        }
+        log::warn!("spotify session invalid, reconnecting");
+        play.live = None;
+    }
+    let s = shared.clone();
+    let access = tokio::task::spawn_blocking(move || s.access_token(SpotifyLogin::Playback))
+        .await
+        .map_err(|e| err(e.to_string()))??;
+    let session = Session::new(SessionConfig::default(), None);
+    session
+        .connect(Credentials::with_access_token(access), false)
+        .await
+        .map_err(|e| err(format!("Spotify connect failed: {e}")))?;
+
+    let mixer = Arc::new(SoftMixer::open(MixerConfig::default()).map_err(|e| err(e.to_string()))?);
+    let backend = audio_backend::find(None).ok_or_else(|| err("no audio output"))?;
+    let config = PlayerConfig {
+        bitrate: Bitrate::Bitrate320,
+        position_update_interval: Some(Duration::from_millis(1000)),
+        ..Default::default()
+    };
+    let player = Player::new(config, session.clone(), mixer.get_soft_volume(), move || {
+        backend(None, AudioFormat::default())
+    });
+    play.generation += 1;
+    let generation = play.generation;
+    spawn_event_loop(shared.clone(), player.get_player_event_channel(), generation);
+    play.live = Some(Live { session, player, mixer, generation });
+    apply_volume(play);
+    Ok(())
+}
+
+fn spawn_event_loop(shared: Arc<Shared>, mut events: PlayerEventChannel, generation: u64) {
+    let ticker = shared.clone();
+    tokio::spawn(async move {
+        while let Some(ev) = events.recv().await {
+            let mut play = shared.play.lock().await;
+            if play.live.as_ref().map(|l| l.generation) != Some(generation) {
+                break;
+            }
+            match ev {
+                PlayerEvent::Loading { .. } => play.is_loading = true,
+                PlayerEvent::Playing { position_ms, .. } => {
+                    play.is_loading = false;
+                    play.is_playing = true;
+                    play.error = None;
+                    play.anchor = Some((position_ms as f64 / 1000.0, Instant::now()));
+                }
+                PlayerEvent::Paused { position_ms, .. } => {
+                    play.is_loading = false;
+                    play.is_playing = false;
+                    play.position = position_ms as f64 / 1000.0;
+                    play.anchor = None;
+                }
+                PlayerEvent::PositionChanged { position_ms, .. }
+                | PlayerEvent::PositionCorrection { position_ms, .. }
+                | PlayerEvent::Seeked { position_ms, .. } => {
+                    let pos = position_ms as f64 / 1000.0;
+                    play.position = pos;
+                    if play.is_playing {
+                        play.anchor = Some((pos, Instant::now()));
+                    }
+                }
+                PlayerEvent::TrackChanged { audio_item } => {
+                    play.duration = audio_item.duration_ms as f64 / 1000.0;
+                }
+                PlayerEvent::Unavailable { track_id, .. } => {
+                    if play.uri.as_ref() != Some(&track_id) {
+                        continue;
+                    }
+                    play.anchor = None;
+                    play.is_playing = false;
+                    if !play.retried {
+                        // Usually a stale session: reconnect and reload once.
+                        play.retried = true;
+                        log::warn!("spotify load failed, reconnecting and retrying once");
+                        drop_live(&mut play);
+                        match ensure_live(&shared, &mut play).await {
+                            Ok(()) => {
+                                if let Some(live) = &play.live {
+                                    live.player.load(track_id, true, 0);
+                                }
+                                play.is_loading = true;
+                            }
+                            Err(e) => {
+                                play.is_loading = false;
+                                play.error = Some(format!("{PLAY_FAILED}: {e}"));
+                            }
+                        }
+                        shared.emit(&mut play);
+                        // The old loop's generation is gone; the new session has its own loop.
+                        break;
+                    }
+                    play.is_loading = false;
+                    play.error = Some(PLAY_FAILED.to_string());
+                }
+                PlayerEvent::EndOfTrack { .. } => {
+                    play.is_playing = false;
+                    play.anchor = None;
+                    play.position = play.duration;
+                    shared.emit(&mut play);
+                    if let Some(id) = play.track_id.clone() {
+                        let _ = shared.callbacks.send(Callback::Ended(id));
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+            shared.emit(&mut play);
+        }
+    });
+
+    // 4 Hz position updates while playing, like the main engine.
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(Duration::from_millis(250));
+        loop {
+            tick.tick().await;
+            let mut play = ticker.play.lock().await;
+            if play.live.as_ref().map(|l| l.generation) != Some(generation) {
+                break;
+            }
+            if play.is_playing {
+                ticker.emit(&mut play);
+            }
+        }
+    });
 }
 
 #[uniffi::export]
 impl SpotifyClient {
-    /// `data_dir` keeps the refresh tokens and client ID (pass Application Support).
+    /// `data_dir` keeps the two refresh tokens (pass Application Support).
     #[uniffi::constructor]
-    pub fn new(listener: Arc<dyn EngineListener>, data_dir: String) -> Result<Arc<Self>, EngineError> {
+    pub fn new(listener: Arc<dyn SpotifyListener>, data_dir: String) -> Result<Arc<Self>, EngineError> {
         let dir = PathBuf::from(data_dir).join("spotify");
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        let inner = Inner {
-            dir,
-            listener,
-            api: None,
-            stream: None,
-            pending: None,
-            user: None,
-            live: None,
-            generation: 0,
-            state: PlayState::default(),
-            anchor: None,
-            volume: 1.0,
-            current_uri: None,
-            retried: false,
-        };
-        Ok(Arc::new(Self { inner: Arc::new(Mutex::new(inner)) }))
-    }
-
-    /// The redirect address the web view should catch.
-    pub fn redirect_uri(&self) -> String {
-        REDIRECT_URI.to_string()
-    }
-
-    /// Signed-in state, refreshing saved tokens silently.
-    pub async fn status(&self) -> Result<SpotifyStatus, EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            let api = ensure_token(&mut g, SpotifyLogin::Api).await.is_ok();
-            let stream = ensure_token(&mut g, SpotifyLogin::Stream).await.is_ok();
-            if api && g.user.is_none() {
-                if let Ok(me) = web_get(&mut g, "/me").await {
-                    g.user = me["display_name"].as_str().or(me["id"].as_str()).map(str::to_string);
+        std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("gutemusik-spotify")
+            .enable_all()
+            .build()
+            .map_err(|e| err(e.to_string()))?;
+        let (tx, rx) = mpsc::channel::<Callback>();
+        std::thread::Builder::new()
+            .name("gutemusik-spotify-callbacks".into())
+            .spawn(move || {
+                for cb in rx {
+                    match cb {
+                        Callback::State(s) => listener.on_state(s),
+                        Callback::Ended(id) => listener.on_track_ended(id),
+                    }
                 }
-            }
-            Ok(SpotifyStatus { api_signed_in: api, stream_signed_in: stream, user: g.user.clone(), client_id: client_id(&g.dir) })
-        })
-        .await
+            })
+            .map_err(|e| err(e.to_string()))?;
+        let shared = Arc::new(Shared {
+            dir,
+            tokens: Default::default(),
+            pending: Default::default(),
+            cancel_login: AtomicBool::new(false),
+            play: Mutex::new(Play { volume: 1.0, ..Default::default() }),
+            callbacks: tx,
+            http: reqwest::blocking::Client::builder()
+                .timeout(Duration::from_secs(20))
+                .build()
+                .map_err(|e| err(e.to_string()))?,
+        });
+        Ok(Arc::new(Self { rt, shared }))
     }
 
-    /// Saves the user's Spotify app client ID ("" clears it) and signs the Web API out.
-    pub async fn set_client_id(&self, id: String) -> Result<(), EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let id = id.trim().to_ascii_lowercase();
-            if !id.is_empty() && !valid_client_id(&id) {
-                return Err("A client ID is 32 letters and digits (0-9, a-f)".into());
-            }
-            let mut g = inner.lock().await;
-            if client_id(&g.dir).as_deref() == Some(id.as_str()) {
-                return Ok(());
-            }
-            g.api = None;
-            g.user = None;
-            let _ = std::fs::remove_file(g.dir.join(SpotifyLogin::Api.file()));
-            let path = g.dir.join(CLIENT_ID_FILE);
-            if id.is_empty() {
-                let _ = std::fs::remove_file(path);
-                Ok(())
-            } else {
-                std::fs::write(path, id).map_err(|e| e.to_string())
-            }
-        })
-        .await
+    /// Both refresh tokens are saved. Doesn't touch the network.
+    pub fn is_logged_in(&self) -> bool {
+        self.shared.saved_refresh(SpotifyLogin::Library).is_some()
+            && self.shared.saved_refresh(SpotifyLogin::Playback).is_some()
     }
 
-    /// The Spotify sign-in page for `kind`. Show it, then pass the redirect to `finish_login`.
-    pub async fn login_url(&self, kind: SpotifyLogin) -> Result<String, EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            let (id, scopes) = match kind {
-                SpotifyLogin::Api => (client_id(&g.dir).ok_or(NO_CLIENT_ID)?, API_SCOPES),
-                SpotifyLogin::Stream => (STREAM_CLIENT_ID.to_string(), STREAM_SCOPES),
+    /// This login's refresh token is saved.
+    pub fn has_login(&self, which: SpotifyLogin) -> bool {
+        self.shared.saved_refresh(which).is_some()
+    }
+
+    /// Starts listening for Spotify's redirect and returns the consent URL to open.
+    pub fn begin_login(&self, which: SpotifyLogin) -> Result<String, EngineError> {
+        let mut pending = self.shared.pending.lock().unwrap();
+        *pending = None; // frees the port from an abandoned attempt
+        let listener = TcpListener::bind(REDIRECT_ADDR).map_err(|e| err(format!("Can't listen for the Spotify login: {e}")))?;
+        listener.set_nonblocking(true).map_err(|e| err(e.to_string()))?;
+        let verifier = random_string(64);
+        let state = random_string(16);
+        let url = authorize_url(which, &pkce_challenge(&verifier), &state);
+        self.shared.cancel_login.store(false, Ordering::SeqCst);
+        *pending = Some(PendingLogin { which, listener, verifier, state });
+        Ok(url)
+    }
+
+    /// Blocks until the redirect from `begin_login`'s URL arrives (or `cancel_login`),
+    /// then trades the code for tokens. Call it off the main thread.
+    pub fn finish_login(&self) -> Result<(), EngineError> {
+        let pending = self.shared.pending.lock().unwrap().take().ok_or_else(|| err("No Spotify login in progress"))?;
+        let deadline = Instant::now() + LOGIN_TIMEOUT;
+        let code = loop {
+            if self.shared.cancel_login.load(Ordering::SeqCst) {
+                return Err(err("Spotify login cancelled"));
+            }
+            if Instant::now() > deadline {
+                return Err(err("Spotify login timed out"));
+            }
+            let mut stream = match pending.listener.accept() {
+                Ok((stream, _)) => stream,
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(Duration::from_millis(100));
+                    continue;
+                }
+                Err(e) => return Err(err(e.to_string())),
             };
-            let verifier = random_string(64);
-            let state = random_string(16);
-            let challenge = base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(verifier.as_bytes()));
-            let mut url = url::Url::parse("https://accounts.spotify.com/authorize").map_err(|e| e.to_string())?;
-            url.query_pairs_mut()
-                .append_pair("client_id", &id)
-                .append_pair("response_type", "code")
-                .append_pair("redirect_uri", REDIRECT_URI)
-                .append_pair("code_challenge_method", "S256")
-                .append_pair("code_challenge", &challenge)
-                .append_pair("scope", &scopes.join(" "))
-                .append_pair("state", &state);
-            g.pending = Some(Pending { kind, verifier, state });
-            Ok(url.to_string())
-        })
-        .await
-    }
-
-    /// Exchanges the redirect the web view caught for tokens, and saves them.
-    pub async fn finish_login(&self, redirect_url: String) -> Result<(), EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let url = url::Url::parse(&redirect_url).map_err(|e| e.to_string())?;
-            let q = |k: &str| url.query_pairs().find(|(n, _)| n == k).map(|(_, v)| v.into_owned());
-            if let Some(err) = q("error") {
-                return Err(format!("Spotify sign-in was cancelled ({err})"));
-            }
-            let code = q("code").ok_or("Spotify sent no sign-in code")?;
-            let mut g = inner.lock().await;
-            let pending = g.pending.take().ok_or("No Spotify sign-in is in progress")?;
-            if q("state").as_deref() != Some(pending.state.as_str()) {
-                return Err("Spotify sign-in did not match; try again".into());
-            }
-            let id = match pending.kind {
-                SpotifyLogin::Api => client_id(&g.dir).ok_or(NO_CLIENT_ID)?,
-                SpotifyLogin::Stream => STREAM_CLIENT_ID.to_string(),
+            let _ = stream.set_nonblocking(false);
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut line = String::new();
+            let _ = BufReader::new(&stream).read_line(&mut line);
+            let target = line.split_whitespace().nth(1).unwrap_or("/");
+            let found = code_from_target(target, &pending.state);
+            let body = match &found {
+                Ok(Some(_)) => LOGIN_PAGE.to_string(),
+                Ok(None) => String::new(),
+                Err(e) => format!("<h2>{e}</h2>"),
             };
-            let token = token_request(&[
+            let status = if matches!(found, Ok(None)) { "404 Not Found" } else { "200 OK" };
+            let _ = write!(
+                stream,
+                "HTTP/1.1 {status}\r\ncontent-type: text/html; charset=utf-8\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            match found {
+                Ok(Some(code)) => break code,
+                Ok(None) => continue, // favicon and the like
+                Err(e) => return Err(e),
+            }
+        };
+        drop(pending.listener);
+        let which = pending.which;
+        self.shared.token_request(
+            which,
+            &[
                 ("grant_type", "authorization_code"),
                 ("code", &code),
                 ("redirect_uri", REDIRECT_URI),
-                ("client_id", &id),
+                ("client_id", which.client_id()),
                 ("code_verifier", &pending.verifier),
-            ], None)
-            .await?;
-            let _ = std::fs::write(g.dir.join(pending.kind.file()), &token.refresh);
-            match pending.kind {
-                SpotifyLogin::Api => {
-                    g.api = Some(token);
-                    g.user = None;
-                }
-                SpotifyLogin::Stream => {
-                    g.stream = Some(token);
-                    drop_live(&mut g);
+            ],
+            None,
+        )?;
+        Ok(())
+    }
+
+    /// Makes a waiting `finish_login` return.
+    pub fn cancel_login(&self) {
+        self.shared.cancel_login.store(true, Ordering::SeqCst);
+        *self.shared.pending.lock().unwrap() = None;
+    }
+
+    pub fn logout(&self) {
+        self.stop();
+        self.rt.block_on(async {
+            drop_live(&mut *self.shared.play.lock().await);
+        });
+        *self.shared.tokens.lock().unwrap() = Tokens::default();
+        for which in [SpotifyLogin::Library, SpotifyLogin::Playback] {
+            let _ = std::fs::remove_file(self.shared.token_path(which));
+        }
+    }
+
+    /// Calls a Web API path ("/me/tracks?limit=50") or a full `next` URL and returns
+    /// the JSON body ("null" when empty). Blocks; call it off the main thread.
+    pub fn api(&self, path: String, method: Option<String>, body: Option<String>) -> Result<String, EngineError> {
+        let access = self.shared.access_token(SpotifyLogin::Library)?;
+        let method = match method.as_deref().map(str::to_ascii_uppercase).as_deref() {
+            None | Some("GET") => reqwest::Method::GET,
+            Some("PUT") => reqwest::Method::PUT,
+            Some("DELETE") => reqwest::Method::DELETE,
+            Some("POST") => reqwest::Method::POST,
+            Some(m) => return Err(err(format!("unsupported method {m}"))),
+        };
+        let url = api_url(&path);
+        let mut attempt = 0;
+        loop {
+            let mut req = self.shared.http.request(method.clone(), &url).bearer_auth(&access);
+            req = match &body {
+                Some(b) => req.header(reqwest::header::CONTENT_TYPE, "application/json").body(b.clone()),
+                None if method != reqwest::Method::GET => req.header(reqwest::header::CONTENT_LENGTH, 0),
+                None => req,
+            };
+            let resp = req.send().map_err(|e| err(e.to_string()))?;
+            let status = resp.status();
+            if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < MAX_429_RETRIES {
+                attempt += 1;
+                std::thread::sleep(retry_after(
+                    resp.headers().get(reqwest::header::RETRY_AFTER).and_then(|v| v.to_str().ok()),
+                ));
+                continue;
+            }
+            let text = resp.text().map_err(|e| err(e.to_string()))?;
+            if !status.is_success() {
+                return Err(err(format!("Spotify API {status}: {text}")));
+            }
+            return Ok(if text.trim().is_empty() { "null".into() } else { text });
+        }
+    }
+
+    /// Starts `uri` ("spotify:track:…"). Returns at once; progress and errors
+    /// arrive through the listener.
+    pub fn play(&self, track_id: String, uri: String, duration_secs: f64) -> Result<(), EngineError> {
+        let parsed = SpotifyUri::from_uri(&uri).map_err(|e| err(e.to_string()))?;
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            play.track_id = Some(track_id);
+            play.uri = Some(parsed.clone());
+            play.duration = duration_secs;
+            play.position = 0.0;
+            play.anchor = None;
+            play.is_playing = false;
+            play.is_loading = true;
+            play.error = None;
+            play.retried = false;
+            shared.emit(&mut play);
+            if let Err(first) = ensure_live(&shared, &mut play).await {
+                log::warn!("spotify session unusable ({first}), reconnecting once");
+                play.retried = true;
+                drop_live(&mut play);
+                if let Err(e) = ensure_live(&shared, &mut play).await {
+                    play.is_loading = false;
+                    play.error = Some(format!("{PLAY_FAILED}: {e}"));
+                    shared.emit(&mut play);
+                    return;
                 }
             }
-            Ok(())
-        })
-        .await
-    }
-
-    pub async fn logout(&self) -> Result<(), EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            drop_live(&mut g);
-            g.api = None;
-            g.stream = None;
-            g.user = None;
-            for k in [SpotifyLogin::Api, SpotifyLogin::Stream] {
-                let _ = std::fs::remove_file(g.dir.join(k.file()));
+            if let Some(live) = &play.live {
+                live.player.load(parsed, true, 0);
             }
-            Ok(())
-        })
-        .await
-    }
-
-    /// GET a Web API path (e.g. "/me/tracks?limit=50") and return the JSON text.
-    pub async fn api_get(&self, path: String) -> Result<String, EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            Ok(web_get(&mut g, &path).await?.to_string())
-        })
-        .await
-    }
-
-    /// Track search through the Web API.
-    pub async fn search_tracks(&self, query: String, limit: u32) -> Result<Vec<SpotifyTrack>, EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            let q = url::form_urlencoded::byte_serialize(query.as_bytes()).collect::<String>();
-            let v = web_get(&mut g, &format!("/search?type=track&limit={}&q={q}", limit.clamp(1, 50))).await?;
-            Ok(v["tracks"]["items"].as_array().map(|a| a.iter().filter_map(parse_track).collect()).unwrap_or_default())
-        })
-        .await
-    }
-
-    /// The user's saved tracks, newest first.
-    pub async fn saved_tracks(&self, offset: u32, limit: u32) -> Result<Vec<SpotifyTrack>, EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            let v = web_get(&mut g, &format!("/me/tracks?limit={}&offset={offset}", limit.clamp(1, 50))).await?;
-            Ok(v["items"].as_array().map(|a| a.iter().filter_map(|i| parse_track(&i["track"])).collect()).unwrap_or_default())
-        })
-        .await
+        });
+        Ok(())
     }
 
     /// Opens the streaming session early so the first play starts faster.
-    pub async fn warm_up(&self) -> Result<(), EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let mut g = inner.lock().await;
-            ensure_live(&inner, &mut g).await
-        })
-        .await
+    pub fn warm_up(&self) {
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            if let Err(e) = ensure_live(&shared, &mut play).await {
+                log::warn!("spotify warm-up failed: {e}");
+            }
+        });
     }
 
-    /// Plays a `spotify:track:…` URI. `track_id` is echoed back in state callbacks.
-    pub async fn play(&self, track_id: String, uri: String, duration_secs: f64) -> Result<(), EngineError> {
-        let inner = self.inner.clone();
-        on_rt(async move {
-            let parsed = SpotifyUri::from_uri(&uri).map_err(|e| e.to_string())?;
-            let mut g = inner.lock().await;
-            g.retried = false;
-            if let Err(first) = ensure_live(&inner, &mut g).await {
-                log::warn!("spotify session unusable ({first}), reconnecting once");
-                g.retried = true;
-                drop_live(&mut g);
-                if let Err(e) = ensure_live(&inner, &mut g).await {
-                    let msg = format!("{PLAY_FAILED}: {e}");
-                    g.state = PlayState { track_id: Some(track_id), error: Some(msg.clone()), ..Default::default() };
-                    g.anchor = None;
-                    emit(&mut g);
-                    return Err(msg);
-                }
-            }
-            g.current_uri = Some(parsed.clone());
-            g.state = PlayState { track_id: Some(track_id.clone()), is_loading: true, duration_secs, ..Default::default() };
-            g.anchor = None;
-            if let Some(live) = &g.live {
-                live.player.load(parsed, true, 0);
-            }
-            g.listener.on_track_changed(track_id);
-            emit(&mut g);
-            Ok(())
-        })
-        .await
-    }
-
+    /// Fetches the next track ahead of time so `play` of the same uri starts at once.
     pub fn preload(&self, uri: String) {
-        let inner = self.inner.clone();
-        RT.spawn(async move {
-            if let (Ok(parsed), Some(live)) = (SpotifyUri::from_uri(&uri), &inner.lock().await.live) {
+        let Ok(parsed) = SpotifyUri::from_uri(&uri) else { return };
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            if let Some(live) = &shared.play.lock().await.live {
                 live.player.preload(parsed);
             }
         });
     }
 
     pub fn pause(&self) {
-        self.with_player(|p| p.pause());
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            if let Some(live) = &shared.play.lock().await.live {
+                live.player.pause();
+            }
+        });
     }
 
     pub fn resume(&self) {
-        self.with_player(|p| p.play());
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            if let Some(live) = &shared.play.lock().await.live {
+                live.player.play();
+            }
+        });
     }
 
+    /// Stops playback but keeps the session for the next track.
     pub fn stop(&self) {
-        let inner = self.inner.clone();
-        RT.spawn(async move {
-            let mut g = inner.lock().await;
-            if let Some(live) = &g.live {
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            if let Some(live) = &play.live {
                 live.player.stop();
             }
-            let active = g.state.track_id.is_some();
-            g.state = PlayState::default();
-            g.anchor = None;
-            if active {
-                emit(&mut g);
-            }
+            play.track_id = None;
+            play.uri = None;
+            play.is_playing = false;
+            play.is_loading = false;
+            play.anchor = None;
+            play.position = 0.0;
         });
     }
 
     pub fn seek(&self, position_secs: f64) {
-        let inner = self.inner.clone();
-        RT.spawn(async move {
-            let mut g = inner.lock().await;
-            let pos = position_secs.clamp(0.0, g.state.duration_secs.max(0.0));
-            if let Some(live) = &g.live {
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            let pos = position_secs.clamp(0.0, play.duration.max(0.0));
+            if let Some(live) = &play.live {
                 live.player.seek((pos * 1000.0) as u32);
             }
-            g.state.position_secs = pos;
-            if g.state.is_playing {
-                g.anchor = Some((pos, Instant::now()));
+            play.position = pos;
+            if play.is_playing {
+                play.anchor = Some((pos, Instant::now()));
             }
-            emit(&mut g);
+            shared.emit(&mut play);
         });
     }
 
     pub fn set_volume(&self, volume: f32) {
-        let inner = self.inner.clone();
-        RT.spawn(async move {
-            let mut g = inner.lock().await;
-            g.volume = volume.clamp(0.0, 1.0);
-            apply_volume(&g);
+        let shared = self.shared.clone();
+        self.rt.spawn(async move {
+            let mut play = shared.play.lock().await;
+            play.volume = volume.clamp(0.0, 1.0);
+            apply_volume(&play);
         });
     }
 }
 
-impl SpotifyClient {
-    fn with_player(&self, f: impl FnOnce(&Player) + Send + 'static) {
-        let inner = self.inner.clone();
-        RT.spawn(async move {
-            if let Some(live) = &inner.lock().await.live {
-                f(&live.player);
-            }
-        });
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pkce_matches_rfc7636_example() {
+        assert_eq!(
+            pkce_challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),
+            "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM"
+        );
     }
-}
 
-fn valid_client_id(id: &str) -> bool {
-    id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit())
-}
-
-fn client_id(dir: &PathBuf) -> Option<String> {
-    std::fs::read_to_string(dir.join(CLIENT_ID_FILE))
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| valid_client_id(s))
-}
-
-fn random_string(len: usize) -> String {
-    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~";
-    let mut rng = rand::thread_rng();
-    (0..len).map(|_| CHARS[rng.gen_range(0..CHARS.len())] as char).collect()
-}
-
-fn http() -> &'static reqwest::Client {
-    static C: LazyLock<reqwest::Client> = LazyLock::new(|| {
-        reqwest::Client::builder().timeout(Duration::from_secs(20)).build().expect("http client")
-    });
-    &C
-}
-
-/// POST to Spotify's token endpoint. A response without a refresh token keeps `old_refresh`.
-async fn token_request(form: &[(&str, &str)], old_refresh: Option<&str>) -> Result<Token, String> {
-    let resp = http()
-        .post("https://accounts.spotify.com/api/token")
-        .form(form)
-        .send()
-        .await
-        .map_err(|e| e.to_string())?;
-    let status = resp.status();
-    let text = resp.text().await.map_err(|e| e.to_string())?;
-    if !status.is_success() {
-        return Err(format!("Spotify sign-in failed ({status}): {text}"));
+    #[test]
+    fn authorize_url_has_pkce_and_scopes() {
+        let u = authorize_url(SpotifyLogin::Playback, "abc", "st");
+        assert!(u.starts_with("https://accounts.spotify.com/authorize?client_id=65b708073fc0480ea92a077233ca87bd"));
+        assert!(u.contains("code_challenge=abc"));
+        assert!(u.contains("code_challenge_method=S256"));
+        assert!(u.contains("redirect_uri=http%3A%2F%2F127.0.0.1%3A8898%2Flogin"));
+        assert!(u.contains("scope=streaming"));
     }
-    let v: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
-    let access = v["access_token"].as_str().ok_or("Spotify sent no access token")?.to_string();
-    let refresh = v["refresh_token"]
-        .as_str()
-        .filter(|s| !s.is_empty())
-        .map(str::to_string)
-        .or_else(|| old_refresh.map(str::to_string))
-        .unwrap_or_default();
-    let secs = v["expires_in"].as_u64().unwrap_or(3600);
-    Ok(Token { access, refresh, expires_at: Instant::now() + Duration::from_secs(secs) })
-}
 
-/// A fresh access token for `kind`, refreshing from the saved refresh token if needed.
-async fn ensure_token(g: &mut Inner, kind: SpotifyLogin) -> Result<String, String> {
-    let slot = match kind {
-        SpotifyLogin::Api => &g.api,
-        SpotifyLogin::Stream => &g.stream,
-    };
-    if let Some(t) = slot.as_ref().filter(|t| t.expires_at > Instant::now() + Duration::from_secs(60)) {
-        return Ok(t.access.clone());
+    #[test]
+    fn redirect_target_parsing() {
+        assert_eq!(code_from_target("/login?code=xyz&state=s1", "s1").unwrap(), Some("xyz".into()));
+        assert_eq!(code_from_target("/favicon.ico", "s1").unwrap(), None);
+        assert!(code_from_target("/login?code=xyz&state=other", "s1").is_err());
+        assert!(code_from_target("/login?error=access_denied&state=s1", "s1").is_err());
     }
-    let refresh = slot
-        .as_ref()
-        .map(|t| t.refresh.clone())
-        .or_else(|| std::fs::read_to_string(g.dir.join(kind.file())).ok())
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .ok_or("not signed in to Spotify")?;
-    let id = match kind {
-        SpotifyLogin::Api => client_id(&g.dir).ok_or(NO_CLIENT_ID)?,
-        SpotifyLogin::Stream => STREAM_CLIENT_ID.to_string(),
-    };
-    let token = token_request(
-        &[("grant_type", "refresh_token"), ("refresh_token", &refresh), ("client_id", &id)],
-        Some(&refresh),
-    )
-    .await?;
-    let _ = std::fs::write(g.dir.join(kind.file()), &token.refresh);
-    let access = token.access.clone();
-    match kind {
-        SpotifyLogin::Api => g.api = Some(token),
-        SpotifyLogin::Stream => g.stream = Some(token),
+
+    #[test]
+    fn api_url_paths_and_next_links() {
+        assert_eq!(api_url("/me/tracks?limit=50"), "https://api.spotify.com/v1/me/tracks?limit=50");
+        let next = "https://api.spotify.com/v1/me/tracks?offset=50";
+        assert_eq!(api_url(next), next);
     }
-    Ok(access)
-}
 
-async fn web_get(g: &mut Inner, path: &str) -> Result<serde_json::Value, String> {
-    let access = ensure_token(g, SpotifyLogin::Api).await?;
-    let url = if path.starts_with("https://api.spotify.com/") {
-        path.to_string()
-    } else {
-        format!("https://api.spotify.com/v1{path}")
-    };
-    let mut attempt = 0;
-    loop {
-        let resp = http().get(&url).bearer_auth(&access).send().await.map_err(|e| e.to_string())?;
-        let status = resp.status();
-        if status == reqwest::StatusCode::TOO_MANY_REQUESTS && attempt < MAX_429_RETRIES {
-            let wait = resp
-                .headers()
-                .get(reqwest::header::RETRY_AFTER)
-                .and_then(|v| v.to_str().ok())
-                .and_then(|s| s.trim().parse::<u64>().ok())
-                .map(Duration::from_secs)
-                .unwrap_or(Duration::from_secs(1))
-                .min(MAX_RETRY_AFTER);
-            attempt += 1;
-            tokio::time::sleep(wait).await;
-            continue;
-        }
-        let text = resp.text().await.map_err(|e| e.to_string())?;
-        if !status.is_success() {
-            return Err(format!("Spotify API {status}: {text}"));
-        }
-        if text.trim().is_empty() {
-            return Ok(serde_json::Value::Null);
-        }
-        return serde_json::from_str(&text).map_err(|e| e.to_string());
+    #[test]
+    fn retry_after_caps_and_defaults() {
+        assert_eq!(retry_after(Some("5")), Duration::from_secs(5));
+        assert_eq!(retry_after(None), Duration::from_secs(1));
+        assert_eq!(retry_after(Some("3600")), MAX_RETRY_AFTER);
     }
-}
-
-fn parse_track(t: &serde_json::Value) -> Option<SpotifyTrack> {
-    let uri = t["uri"].as_str()?.to_string();
-    let artist = t["artists"]
-        .as_array()
-        .map(|a| a.iter().filter_map(|x| x["name"].as_str()).collect::<Vec<_>>().join(", "))
-        .unwrap_or_default();
-    Some(SpotifyTrack {
-        id: t["id"].as_str().unwrap_or(&uri).to_string(),
-        uri,
-        title: t["name"].as_str().unwrap_or_default().to_string(),
-        artist,
-        album: t["album"]["name"].as_str().unwrap_or_default().to_string(),
-        duration_secs: t["duration_ms"].as_f64().unwrap_or(0.0) / 1000.0,
-        artwork_url: t["album"]["images"][0]["url"].as_str().map(str::to_string),
-    })
-}
-
-fn drop_live(g: &mut Inner) {
-    if let Some(live) = g.live.take() {
-        live.player.stop();
-        live.session.shutdown();
-    }
-}
-
-fn apply_volume(g: &Inner) {
-    if let Some(live) = &g.live {
-        let amp = erggoed_audio_engine::loudness::perceptual(g.volume);
-        live.mixer.set_volume((amp * u16::MAX as f32) as u16);
-    }
-}
-
-fn emit(g: &mut Inner) {
-    if let (true, Some((pos, at))) = (g.state.is_playing, g.anchor) {
-        g.state.position_secs = (pos + at.elapsed().as_secs_f64()).min(g.state.duration_secs.max(0.0));
-    }
-    let s = &g.state;
-    g.listener.on_state(EngineState {
-        track_id: s.track_id.clone(),
-        is_playing: s.is_playing,
-        is_loading: s.is_loading,
-        position_secs: s.position_secs,
-        duration_secs: s.duration_secs,
-        volume: g.volume,
-        error: s.error.clone(),
-    });
-}
-
-async fn ensure_live(shared: &Shared, g: &mut Inner) -> Result<(), String> {
-    if let Some(live) = &g.live {
-        if !live.session.is_invalid() {
-            return Ok(());
-        }
-        g.live = None;
-    }
-    let access = ensure_token(g, SpotifyLogin::Stream).await?;
-    let session = Session::new(SessionConfig::default(), None);
-    session
-        .connect(Credentials::with_access_token(access), false)
-        .await
-        .map_err(|e| format!("Spotify connect failed: {e}"))?;
-    let mixer = Arc::new(
-        SoftMixer::open(MixerConfig { volume_ctrl: VolumeCtrl::Linear, ..MixerConfig::default() })
-            .map_err(|e| e.to_string())?,
-    );
-    let backend = audio_backend::find(None).ok_or("no audio backend")?;
-    let config = PlayerConfig {
-        bitrate: Bitrate::Bitrate320,
-        position_update_interval: Some(Duration::from_millis(1000)),
-        normalisation: true,
-        normalisation_type: NormalisationType::Track,
-        ..Default::default()
-    };
-    let player = Player::new(config, session.clone(), mixer.get_soft_volume(), move || {
-        backend(None, AudioFormat::default())
-    });
-    g.generation += 1;
-    let generation = g.generation;
-    spawn_event_loop(shared.clone(), player.get_player_event_channel(), generation);
-    g.live = Some(Live { session, player, mixer, generation });
-    apply_volume(g);
-    Ok(())
-}
-
-fn spawn_event_loop(shared: Shared, mut events: librespot_playback::player::PlayerEventChannel, generation: u64) {
-    let s2 = shared.clone();
-    RT.spawn(async move {
-        while let Some(ev) = events.recv().await {
-            let mut g = s2.lock().await;
-            match ev {
-                PlayerEvent::Loading { .. } => g.state.is_loading = true,
-                PlayerEvent::Playing { position_ms, .. } => {
-                    g.state.is_loading = false;
-                    g.state.is_playing = true;
-                    g.state.error = None;
-                    g.anchor = Some((position_ms as f64 / 1000.0, Instant::now()));
-                }
-                PlayerEvent::Paused { position_ms, .. } => {
-                    g.state.is_loading = false;
-                    g.state.is_playing = false;
-                    g.state.position_secs = position_ms as f64 / 1000.0;
-                    g.anchor = None;
-                }
-                PlayerEvent::PositionChanged { position_ms, .. }
-                | PlayerEvent::PositionCorrection { position_ms, .. }
-                | PlayerEvent::Seeked { position_ms, .. } => {
-                    let pos = position_ms as f64 / 1000.0;
-                    g.state.position_secs = pos;
-                    if g.state.is_playing {
-                        g.anchor = Some((pos, Instant::now()));
-                    }
-                }
-                PlayerEvent::TrackChanged { audio_item } => {
-                    g.state.duration_secs = audio_item.duration_ms as f64 / 1000.0;
-                }
-                PlayerEvent::Unavailable { track_id, .. } => {
-                    if g.current_uri.as_ref() != Some(&track_id) {
-                        continue;
-                    }
-                    g.anchor = None;
-                    g.state.is_playing = false;
-                    if !g.retried {
-                        // Usually a stale session: reconnect and reload once.
-                        g.retried = true;
-                        drop_live(&mut g);
-                        match ensure_live(&s2, &mut g).await {
-                            Ok(()) => {
-                                if let Some(live) = &g.live {
-                                    live.player.load(track_id, true, 0);
-                                }
-                                g.state.is_loading = true;
-                            }
-                            Err(e) => {
-                                g.state.is_loading = false;
-                                g.state.error = Some(format!("{PLAY_FAILED}: {e}"));
-                            }
-                        }
-                    } else {
-                        g.state.is_loading = false;
-                        g.state.error = Some(PLAY_FAILED.to_string());
-                    }
-                }
-                PlayerEvent::EndOfTrack { .. } => {
-                    g.state.is_playing = false;
-                    g.anchor = None;
-                    g.state.position_secs = g.state.duration_secs;
-                    let id = g.state.track_id.clone();
-                    emit(&mut g);
-                    if let Some(id) = id {
-                        g.listener.on_track_ended(id);
-                    }
-                    continue;
-                }
-                _ => continue,
-            }
-            emit(&mut g);
-        }
-    });
-
-    // 4 Hz position ticks while playing, like the Navidrome engine.
-    RT.spawn(async move {
-        let mut tick = tokio::time::interval(Duration::from_millis(250));
-        loop {
-            tick.tick().await;
-            let mut g = shared.lock().await;
-            if g.live.as_ref().map(|l| l.generation) != Some(generation) {
-                break;
-            }
-            if g.state.is_playing {
-                emit(&mut g);
-            }
-        }
-    });
 }

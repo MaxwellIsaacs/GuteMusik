@@ -429,10 +429,15 @@ actor PlayerService: PlayerServiceProtocol {
         case .seekBuffer: .seekBuffer
         case .stream: .remoteStream
         case .liveStream: .liveStream
+        case .spotify: .remoteStream
         }
     }
 
     private func resolveSource(_ song: DisplayableSong, serverId: UUID?) async throws -> MediaSource {
+        if let uri = song.spotifyURI {
+            guard let url = URL(string: uri) else { throw MinidiscError.mediaNotFound(songId: song.id) }
+            return .spotify(url)
+        }
         if let reference = song.localFile {
             guard let localMusicStore else { throw LocalMusicError.folderAccess }
             let access = try await localMusicStore.access(reference)
@@ -538,8 +543,8 @@ actor PlayerService: PlayerServiceProtocol {
             playbackGeneration: generation,
             transportIntentGeneration: transportGeneration
         ) else { return }
-        let serverId = tracks[startIndex].isLocalFile ? nil : activeServerID
-        guard serverId != nil || tracks[startIndex].isLocalFile else {
+        let serverId = tracks[startIndex].isOffServer ? nil : activeServerID
+        guard serverId != nil || tracks[startIndex].isOffServer else {
             await MainActor.run { state.playbackState = .error(.serverNotConfigured) }
             throw MinidiscError.serverNotConfigured
         }
@@ -567,7 +572,7 @@ actor PlayerService: PlayerServiceProtocol {
            preparedPlayback.serverID == serverId {
             source = preparedPlayback.source
             Logger.player.debug("[TRANSITION] adopting source prepared for '\(song.id, privacy: .public)'")
-        } else if !song.isLocalFile, let promoted = engineTransition?.promotedPlayback,
+        } else if !song.isOffServer, let promoted = engineTransition?.promotedPlayback,
                   promoted.trackID == song.id {
             // Defensive fallback: the engine is already rendering this exact source. Local URLs are
             // treated as cache entries; remote URLs retain the authorization headers used by AVPlayer.
@@ -784,7 +789,7 @@ actor PlayerService: PlayerServiceProtocol {
             playbackGeneration: generation,
             transportIntentGeneration: transportGeneration
         ) else { return }
-        if !song.isLocalFile {
+        if !song.isOffServer {
             playbackDiagnostics.record(.nowPlayingRequested(playbackToken))
             subsonicPlayingNowTask = Task { [libraryService] in
                 await libraryService.scrobble(songId: songId, submission: false)
@@ -1451,7 +1456,7 @@ actor PlayerService: PlayerServiceProtocol {
             return (state.isAutoExtendEnabled, state.repeatMode, state.currentRadio, remaining, Set(state.queue.map(\.id)), state.currentTrack?.id)
         }
         guard expectedQueueGeneration == queueGeneration else { return }
-        guard isEnabled, await MainActor.run(body: { state.currentTrack?.isLocalFile != true }) else { return }
+        guard isEnabled, await MainActor.run(body: { state.currentTrack?.isOffServer != true }) else { return }
         guard repeatMode == .off else { return }
         guard currentRadio == nil else { return }
         guard autoExtendFetchTask == nil else { return }
@@ -2578,8 +2583,8 @@ actor PlayerService: PlayerServiceProtocol {
             playbackGeneration: generation,
             transportIntentGeneration: transportGeneration
         ) else { return }
-        let serverId = track.isLocalFile ? nil : activeServerID
-        guard serverId != nil || track.isLocalFile else {
+        let serverId = track.isOffServer ? nil : activeServerID
+        guard serverId != nil || track.isOffServer else {
             Logger.player.warning("Session restore: no active server, skipping player prep")
             return
         }
@@ -2995,6 +3000,7 @@ actor PlayerService: PlayerServiceProtocol {
               expectedTransportGeneration == transportIntentGeneration,
               snapshot.track?.id == trackID,
               let track = snapshot.track,
+              !track.isSpotify,
               let serverID = snapshot.serverID else { return }
 
         switch snapshot.playbackState {
@@ -3450,7 +3456,7 @@ actor PlayerService: PlayerServiceProtocol {
         ) else {
             return
         }
-        if !song.isLocalFile {
+        if !song.isOffServer {
             Task { [libraryService] in
                 await libraryService.scrobble(songId: songId, submission: true)
             }
@@ -3579,8 +3585,8 @@ actor PlayerService: PlayerServiceProtocol {
         let resolved: (nextSong: DisplayableSong, serverId: UUID?)? = await MainActor.run {
             guard state.queue.indices.contains(nextIndex) else { return nil }
             let next = state.queue[nextIndex]
-            let serverId = next.isLocalFile ? nil : serverService.state.activeServer?.id
-            guard next.isLocalFile || serverId != nil else { return nil }
+            let serverId = next.isOffServer ? nil : serverService.state.activeServer?.id
+            guard next.isOffServer || serverId != nil else { return nil }
             return (next, serverId)
         }
         guard let resolved else { return }
@@ -3691,7 +3697,7 @@ actor PlayerService: PlayerServiceProtocol {
         let valid = await MainActor.run {
             let nextIndex = state.currentIndex + 1
             return state.queue.indices.contains(nextIndex)
-                && (state.queue[nextIndex].isLocalFile || serverService.state.activeServer?.id == serverId)
+                && (state.queue[nextIndex].isOffServer || serverService.state.activeServer?.id == serverId)
                 && state.queue[nextIndex].id == songId
                 && state.currentTrack != nil
         }
@@ -3789,7 +3795,7 @@ actor PlayerService: PlayerServiceProtocol {
         trigger: String = "unknown",
         finalProgress: TimeInterval? = nil
     ) async {
-        guard let song = await MainActor.run(body: { state.currentTrack }), !song.isLocalFile else { return }
+        guard let song = await MainActor.run(body: { state.currentTrack }), !song.isOffServer else { return }
         guard let serverId = await MainActor.run(body: { serverService.state.activeServer?.id }) else { return }
         await accumulatePlaybackProgress(finalProgress ?? engine.progress)
         let trackDuration = await MainActor.run { state.duration }
@@ -4155,7 +4161,7 @@ actor PlayerService: PlayerServiceProtocol {
     // MARK: - Artwork / NowPlaying helpers
 
     private func resolveArtworkURL(for song: DisplayableSong) async -> URL? {
-        if song.isLocalFile {
+        if song.isOffServer {
             await artworkImageCache.load(coverArtId: song.coverArtId, tier: .hero)
             return nil
         }

@@ -161,7 +161,11 @@ final class AppContainer {
 
         artworkImageCache = ArtworkImageCache(downloadService: download, libraryService: library)
         artworkImageCache.quality = cacheSettings.artworkQuality
-        artworkImageCache.localArtworkProvider = { id in await localStore.artwork(id) }
+        artworkImageCache.localArtworkProvider = { id in
+            // Spotify covers use "local:spotify:<cdn url>" ids (see SpotifyArtwork).
+            if let url = SpotifyArtwork.url(fromCoverArtId: id) { return await SpotifyArtwork.data(url) }
+            return await localStore.artwork(id)
+        }
         artworkImageCache.persistCoversEnabled = cacheSettings.cacheArtwork
         artworkImageCache.networkAccessAllowed = { [serverState] in serverState.isOnline }
         offlineArtworkSync = OfflineArtworkSync(state: serverState, settings: cacheSettings, downloads: download,

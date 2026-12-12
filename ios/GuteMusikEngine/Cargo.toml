@@ -19,23 +19,28 @@ erggoed-audio-engine = { path = "../../src-tauri/crates/erggoed-audio-engine", d
 uniffi = { version = "0.29", features = ["cli"] }
 thiserror = "1"
 log = "0.4"
-librespot-core = { version = "0.8", default-features = false, features = ["rustls-tls-webpki-roots"] }
-librespot-playback = { version = "0.8", default-features = false, features = ["rodio-backend", "rustls-tls-webpki-roots"] }
-reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json"] }
+# Spotify (see src/spotify.rs). librespot's defaults: rodio output, native-tls
+# (Security.framework on iOS).
+librespot-core = "0.8"
+librespot-playback = "0.8"
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time", "macros"] }
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
 serde_json = "1"
-url = "2"
-rand = "0.8"
 sha2 = "0.10"
 base64 = "0.22"
+rand = "0.8"
+url = "2"
 
 [profile.release]
 lto = true
 codegen-units = 1
 opt-level = 3
 
+# Standalone: never join a workspace from a parent directory.
+[workspace]
+
 # sysinfo 0.36.1 (pulled in by librespot-core) calls a libc function that libc
 # only declares for macOS, so it fails to build for iOS. The vendored copy
-# skips that one call on iOS.
+# skips that one call on iOS (src/unix/apple/process.rs).
 [patch.crates-io]
 sysinfo = { path = "vendor/sysinfo" }

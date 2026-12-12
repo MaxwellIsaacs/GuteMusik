@@ -24,8 +24,13 @@ nonisolated struct DisplayableSong: Identifiable, Hashable, Sendable, Codable {
     /// OpenSubsonic: used as fallback when the selected mode's gain is absent.
     let replayGainFallbackGain: Double?
     var localFile: LocalFileReference? = nil
+    /// "spotify:track:…" for tracks streamed from Spotify (see SpotifyService).
+    var spotifyURI: String? = nil
 
     var isLocalFile: Bool { localFile != nil }
+    var isSpotify: Bool { spotifyURI != nil }
+    /// Not from the Subsonic server: no server stream, scrobble, favorite, download or lyrics.
+    var isOffServer: Bool { isLocalFile || isSpotify }
 }
 
 extension DisplayableSong {

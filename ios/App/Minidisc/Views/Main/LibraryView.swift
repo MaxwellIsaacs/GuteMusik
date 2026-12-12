@@ -190,6 +190,9 @@ struct LibraryView: View {
                 AlbumDetailView(albumId: album.albumId, albumName: album.albumName, coverArtId: album.coverArtId)
             }
         }
+        #if canImport(GuteMusikEngine)
+        .navigationDestination(for: SpotifyDestination.self) { SpotifyDestinationView(destination: $0) }
+        #endif
         .onAppear { localPinnedItems = allPinnedItems }
         .onChange(of: allPinnedItems.count) { _, _ in localPinnedItems = allPinnedItems }
         .task(id: container?.serverState.isOnline) {
@@ -279,6 +282,13 @@ struct LibraryView: View {
                     }
                     .buttonStyle(.plain)
                 }
+                #if canImport(GuteMusikEngine)
+                Divider().padding(.leading, 52)
+                NavigationLink(value: SpotifyDestination.home) {
+                    HomeLibraryRowLabel(title: "Spotify", systemImage: "dot.radiowaves.left.and.right")
+                }
+                .buttonStyle(.plain)
+                #endif
             }
         }
     }

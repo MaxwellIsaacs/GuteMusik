@@ -8,6 +8,9 @@ import GuteMusikEngine
 /// The engine plays one stream and keeps one preloaded URL in memory. It has no
 /// crossfade decks, so transitions are sequential and `promotedPlayback` is always nil.
 /// Custom request headers are not sent yet; Subsonic auth already travels in the URL.
+///
+/// `spotify:track:…` URLs (MediaSource.spotify) go to librespot through `SpotifyBridge`
+/// instead; callbacks from whichever side is not playing the current track are ignored.
 nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
     nonisolated private final class Listener: EngineListener, @unchecked Sendable {
         weak var owner: RustAudioEngine?
@@ -19,6 +22,7 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
     nonisolated private struct Current {
         let token: AudioEnginePlaybackToken
         let trackID: String
+        let isSpotify: Bool
     }
 
     private let lock = NSLock()
@@ -42,7 +46,17 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
             startupError = error
         }
         listener.owner = self
+        SpotifyBridge.shared.setHandlers(
+            state: { [weak self] state in self?.handle(state, fromSpotify: true) },
+            end: { [weak self] trackID in self?.handleEnd(trackID: trackID, fromSpotify: true) }
+        )
     }
+
+    private var spotify: SpotifyClient? { SpotifyBridge.shared.client }
+
+    private static func isSpotify(_ url: URL) -> Bool { url.scheme == "spotify" }
+
+    private var currentIsSpotify: Bool { lock.withLock { current?.isSpotify == true } }
 
     // MARK: AudioEngine
 
@@ -53,16 +67,34 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
 
     @discardableResult
     func play(trackID: String, url: URL, headers: [String: String]) -> AudioEnginePlaybackToken {
-        let (token, duration, delegate) = lock.withLock { () -> (AudioEnginePlaybackToken, Double, (any AudioEngineDelegate)?) in
+        let toSpotify = Self.isSpotify(url)
+        let (token, duration, delegate, wasSpotify) = lock.withLock { () -> (AudioEnginePlaybackToken, Double, (any AudioEngineDelegate)?, Bool) in
             lastTokenValue += 1
             let token = AudioEnginePlaybackToken(rawValue: lastTokenValue)
-            current = Current(token: token, trackID: trackID)
+            let wasSpotify = current?.isSpotify == true
+            current = Current(token: token, trackID: trackID, isSpotify: toSpotify)
             reported = .buffering
             position = 0
             engineDuration = 0
-            return (token, fallbackDuration, storedDelegate)
+            return (token, fallbackDuration, storedDelegate, wasSpotify)
         }
         delegate?.audioEngineDidChangeState(.buffering, playbackToken: token)
+
+        if toSpotify {
+            engine?.stop()
+            guard let spotify else {
+                fail(EngineError.Failed(message: SpotifyBridge.shared.startupError ?? "Spotify isn't available"), token: token)
+                return token
+            }
+            spotify.setVolume(volume: volume)
+            do {
+                try spotify.play(trackId: trackID, uri: url.absoluteString, durationSecs: duration)
+            } catch {
+                fail(error, token: token)
+            }
+            return token
+        }
+        if wasSpotify { spotify?.stop() }
 
         guard let engine else {
             fail(startupError, token: token)
@@ -77,12 +109,21 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
         return token
     }
 
-    func pause() { engine?.pause() }
-    func resume() { engine?.resume() }
+    func pause() {
+        if currentIsSpotify { spotify?.pause() } else { engine?.pause() }
+    }
+
+    func resume() {
+        if currentIsSpotify { spotify?.resume() } else { engine?.resume() }
+    }
 
     func stop() {
-        lock.withLock { current = nil; reported = .stopped; position = 0 }
-        engine?.stop()
+        let wasSpotify = lock.withLock { () -> Bool in
+            let was = current?.isSpotify == true
+            current = nil; reported = .stopped; position = 0
+            return was
+        }
+        if wasSpotify { spotify?.stop() } else { engine?.stop() }
     }
 
     func resetAfterMediaServicesReset() {
@@ -91,8 +132,14 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
     }
 
     func seek(to seconds: Double) async -> Bool {
-        guard let engine, lock.withLock({ current != nil }) else { return false }
-        engine.seek(positionSecs: seconds)
+        guard let playing = lock.withLock({ self.current }) else { return false }
+        if playing.isSpotify {
+            guard let spotify else { return false }
+            spotify.seek(positionSecs: seconds)
+        } else {
+            guard let engine else { return false }
+            engine.seek(positionSecs: seconds)
+        }
         lock.withLock { position = seconds }
         return true
     }
@@ -102,6 +149,7 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
         set {
             lock.withLock { storedVolume = newValue }
             engine?.setVolume(volume: newValue)
+            spotify?.setVolume(volume: newValue)
         }
     }
 
@@ -119,6 +167,10 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
 
     func preloadNext(trackID: String, url: URL, headers: [String: String],
                      crossfadeDuration: Double, replayGainDB: Float) {
+        if Self.isSpotify(url) {
+            spotify?.preload(uri: url.absoluteString)
+            return
+        }
         engine?.preload(url: url.isFileURL ? url.path : url.absoluteString)
     }
 
@@ -133,9 +185,10 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
 
     // MARK: Engine callbacks (audio thread)
 
-    private func handle(_ state: EngineState) {
+    private func handle(_ state: EngineState, fromSpotify: Bool = false) {
         let change: (AudioEngineState, AudioEnginePlaybackToken, (any AudioEngineDelegate)?)? = lock.withLock {
-            guard let current, state.trackId == nil || state.trackId == current.trackID else { return nil }
+            guard let current, current.isSpotify == fromSpotify,
+                  state.trackId == nil || state.trackId == current.trackID else { return nil }
             position = state.positionSecs
             if state.durationSecs > 0 { engineDuration = state.durationSecs }
             let next: AudioEngineState =
@@ -157,9 +210,9 @@ nonisolated final class RustAudioEngine: AudioEngine, @unchecked Sendable {
         }
     }
 
-    private func handleEnd(trackID: String) {
+    private func handleEnd(trackID: String, fromSpotify: Bool = false) {
         let end: (AudioEngineTrackEnd, (any AudioEngineDelegate)?)? = lock.withLock {
-            guard let current, current.trackID == trackID else { return nil }
+            guard let current, current.isSpotify == fromSpotify, current.trackID == trackID else { return nil }
             let end = AudioEngineTrackEnd(endedPlaybackToken: current.token,
                                           endedPosition: position,
                                           promotedPlayback: nil)

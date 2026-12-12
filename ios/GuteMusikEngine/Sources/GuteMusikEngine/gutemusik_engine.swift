@@ -406,22 +406,6 @@ private let UNIFFI_CALLBACK_UNEXPECTED_ERROR: Int32 = 2
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
-fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
-    typealias FfiType = UInt32
-    typealias SwiftType = UInt32
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> UInt32 {
-        return try lift(readInt(&buf))
-    }
-
-    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
-        writeInt(&buf, lower(value))
-    }
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
 fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
     typealias FfiType = Float
     typealias SwiftType = Float
@@ -981,68 +965,67 @@ public func FfiConverterTypeGuteMusikEngine_lower(_ value: GuteMusikEngine) -> U
 public protocol SpotifyClientProtocol: AnyObject, Sendable {
     
     /**
-     * GET a Web API path (e.g. "/me/tracks?limit=50") and return the JSON text.
+     * Calls a Web API path ("/me/tracks?limit=50") or a full `next` URL and returns
+     * the JSON body ("null" when empty). Blocks; call it off the main thread.
      */
-    func apiGet(path: String) async throws  -> String
+    func api(path: String, method: String?, body: String?) throws  -> String
     
     /**
-     * Exchanges the redirect the web view caught for tokens, and saves them.
+     * Starts listening for Spotify's redirect and returns the consent URL to open.
      */
-    func finishLogin(redirectUrl: String) async throws 
+    func beginLogin(which: SpotifyLogin) throws  -> String
     
     /**
-     * The Spotify sign-in page for `kind`. Show it, then pass the redirect to `finish_login`.
+     * Makes a waiting `finish_login` return.
      */
-    func loginUrl(kind: SpotifyLogin) async throws  -> String
+    func cancelLogin() 
     
-    func logout() async throws 
+    /**
+     * Blocks until the redirect from `begin_login`'s URL arrives (or `cancel_login`),
+     * then trades the code for tokens. Call it off the main thread.
+     */
+    func finishLogin() throws 
+    
+    /**
+     * This login's refresh token is saved.
+     */
+    func hasLogin(which: SpotifyLogin)  -> Bool
+    
+    /**
+     * Both refresh tokens are saved. Doesn't touch the network.
+     */
+    func isLoggedIn()  -> Bool
+    
+    func logout() 
     
     func pause() 
     
     /**
-     * Plays a `spotify:track:…` URI. `track_id` is echoed back in state callbacks.
+     * Starts `uri` ("spotify:track:…"). Returns at once; progress and errors
+     * arrive through the listener.
      */
-    func play(trackId: String, uri: String, durationSecs: Double) async throws 
-    
-    func preload(uri: String) 
+    func play(trackId: String, uri: String, durationSecs: Double) throws 
     
     /**
-     * The redirect address the web view should catch.
+     * Fetches the next track ahead of time so `play` of the same uri starts at once.
      */
-    func redirectUri()  -> String
+    func preload(uri: String) 
     
     func resume() 
     
-    /**
-     * The user's saved tracks, newest first.
-     */
-    func savedTracks(offset: UInt32, limit: UInt32) async throws  -> [SpotifyTrack]
-    
-    /**
-     * Track search through the Web API.
-     */
-    func searchTracks(query: String, limit: UInt32) async throws  -> [SpotifyTrack]
-    
     func seek(positionSecs: Double) 
-    
-    /**
-     * Saves the user's Spotify app client ID ("" clears it) and signs the Web API out.
-     */
-    func setClientId(id: String) async throws 
     
     func setVolume(volume: Float) 
     
     /**
-     * Signed-in state, refreshing saved tokens silently.
+     * Stops playback but keeps the session for the next track.
      */
-    func status() async throws  -> SpotifyStatus
-    
     func stop() 
     
     /**
      * Opens the streaming session early so the first play starts faster.
      */
-    func warmUp() async throws 
+    func warmUp() 
     
 }
 open class SpotifyClient: SpotifyClientProtocol, @unchecked Sendable {
@@ -1085,13 +1068,13 @@ open class SpotifyClient: SpotifyClientProtocol, @unchecked Sendable {
         return try! rustCall { uniffi_gutemusik_engine_fn_clone_spotifyclient(self.pointer, $0) }
     }
     /**
-     * `data_dir` keeps the refresh tokens and client ID (pass Application Support).
+     * `data_dir` keeps the two refresh tokens (pass Application Support).
      */
-public convenience init(listener: EngineListener, dataDir: String)throws  {
+public convenience init(listener: SpotifyListener, dataDir: String)throws  {
     let pointer =
         try rustCallWithError(FfiConverterTypeEngineError_lift) {
     uniffi_gutemusik_engine_fn_constructor_spotifyclient_new(
-        FfiConverterTypeEngineListener_lower(listener),
+        FfiConverterTypeSpotifyListener_lower(listener),
         FfiConverterString.lower(dataDir),$0
     )
 }
@@ -1110,80 +1093,74 @@ public convenience init(listener: EngineListener, dataDir: String)throws  {
 
     
     /**
-     * GET a Web API path (e.g. "/me/tracks?limit=50") and return the JSON text.
+     * Calls a Web API path ("/me/tracks?limit=50") or a full `next` URL and returns
+     * the JSON body ("null" when empty). Blocks; call it off the main thread.
      */
-open func apiGet(path: String)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_api_get(
-                    self.uniffiClonePointer(),
-                    FfiConverterString.lower(path)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_rust_buffer,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_rust_buffer,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
+open func api(path: String, method: String?, body: String?)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_api(self.uniffiClonePointer(),
+        FfiConverterString.lower(path),
+        FfiConverterOptionString.lower(method),
+        FfiConverterOptionString.lower(body),$0
+    )
+})
 }
     
     /**
-     * Exchanges the redirect the web view caught for tokens, and saves them.
+     * Starts listening for Spotify's redirect and returns the consent URL to open.
      */
-open func finishLogin(redirectUrl: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_finish_login(
-                    self.uniffiClonePointer(),
-                    FfiConverterString.lower(redirectUrl)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_void,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_void,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
+open func beginLogin(which: SpotifyLogin)throws  -> String  {
+    return try  FfiConverterString.lift(try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_begin_login(self.uniffiClonePointer(),
+        FfiConverterTypeSpotifyLogin_lower(which),$0
+    )
+})
 }
     
     /**
-     * The Spotify sign-in page for `kind`. Show it, then pass the redirect to `finish_login`.
+     * Makes a waiting `finish_login` return.
      */
-open func loginUrl(kind: SpotifyLogin)async throws  -> String  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_login_url(
-                    self.uniffiClonePointer(),
-                    FfiConverterTypeSpotifyLogin_lower(kind)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_rust_buffer,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_rust_buffer,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterString.lift,
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
+open func cancelLogin()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_cancel_login(self.uniffiClonePointer(),$0
+    )
+}
 }
     
-open func logout()async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_logout(
-                    self.uniffiClonePointer()
-                    
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_void,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_void,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
+    /**
+     * Blocks until the redirect from `begin_login`'s URL arrives (or `cancel_login`),
+     * then trades the code for tokens. Call it off the main thread.
+     */
+open func finishLogin()throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_finish_login(self.uniffiClonePointer(),$0
+    )
+}
+}
+    
+    /**
+     * This login's refresh token is saved.
+     */
+open func hasLogin(which: SpotifyLogin) -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_has_login(self.uniffiClonePointer(),
+        FfiConverterTypeSpotifyLogin_lower(which),$0
+    )
+})
+}
+    
+    /**
+     * Both refresh tokens are saved. Doesn't touch the network.
+     */
+open func isLoggedIn() -> Bool  {
+    return try!  FfiConverterBool.lift(try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_is_logged_in(self.uniffiClonePointer(),$0
+    )
+})
+}
+    
+open func logout()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_logout(self.uniffiClonePointer(),$0
+    )
+}
 }
     
 open func pause()  {try! rustCall() {
@@ -1193,40 +1170,26 @@ open func pause()  {try! rustCall() {
 }
     
     /**
-     * Plays a `spotify:track:…` URI. `track_id` is echoed back in state callbacks.
+     * Starts `uri` ("spotify:track:…"). Returns at once; progress and errors
+     * arrive through the listener.
      */
-open func play(trackId: String, uri: String, durationSecs: Double)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_play(
-                    self.uniffiClonePointer(),
-                    FfiConverterString.lower(trackId),FfiConverterString.lower(uri),FfiConverterDouble.lower(durationSecs)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_void,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_void,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
-}
-    
-open func preload(uri: String)  {try! rustCall() {
-    uniffi_gutemusik_engine_fn_method_spotifyclient_preload(self.uniffiClonePointer(),
-        FfiConverterString.lower(uri),$0
+open func play(trackId: String, uri: String, durationSecs: Double)throws   {try rustCallWithError(FfiConverterTypeEngineError_lift) {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_play(self.uniffiClonePointer(),
+        FfiConverterString.lower(trackId),
+        FfiConverterString.lower(uri),
+        FfiConverterDouble.lower(durationSecs),$0
     )
 }
 }
     
     /**
-     * The redirect address the web view should catch.
+     * Fetches the next track ahead of time so `play` of the same uri starts at once.
      */
-open func redirectUri() -> String  {
-    return try!  FfiConverterString.lift(try! rustCall() {
-    uniffi_gutemusik_engine_fn_method_spotifyclient_redirect_uri(self.uniffiClonePointer(),$0
+open func preload(uri: String)  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_preload(self.uniffiClonePointer(),
+        FfiConverterString.lower(uri),$0
     )
-})
+}
 }
     
 open func resume()  {try! rustCall() {
@@ -1235,71 +1198,11 @@ open func resume()  {try! rustCall() {
 }
 }
     
-    /**
-     * The user's saved tracks, newest first.
-     */
-open func savedTracks(offset: UInt32, limit: UInt32)async throws  -> [SpotifyTrack]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_saved_tracks(
-                    self.uniffiClonePointer(),
-                    FfiConverterUInt32.lower(offset),FfiConverterUInt32.lower(limit)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_rust_buffer,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_rust_buffer,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeSpotifyTrack.lift,
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
-}
-    
-    /**
-     * Track search through the Web API.
-     */
-open func searchTracks(query: String, limit: UInt32)async throws  -> [SpotifyTrack]  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_search_tracks(
-                    self.uniffiClonePointer(),
-                    FfiConverterString.lower(query),FfiConverterUInt32.lower(limit)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_rust_buffer,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_rust_buffer,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterSequenceTypeSpotifyTrack.lift,
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
-}
-    
 open func seek(positionSecs: Double)  {try! rustCall() {
     uniffi_gutemusik_engine_fn_method_spotifyclient_seek(self.uniffiClonePointer(),
         FfiConverterDouble.lower(positionSecs),$0
     )
 }
-}
-    
-    /**
-     * Saves the user's Spotify app client ID ("" clears it) and signs the Web API out.
-     */
-open func setClientId(id: String)async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_set_client_id(
-                    self.uniffiClonePointer(),
-                    FfiConverterString.lower(id)
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_void,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_void,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
 }
     
 open func setVolume(volume: Float)  {try! rustCall() {
@@ -1310,25 +1213,8 @@ open func setVolume(volume: Float)  {try! rustCall() {
 }
     
     /**
-     * Signed-in state, refreshing saved tokens silently.
+     * Stops playback but keeps the session for the next track.
      */
-open func status()async throws  -> SpotifyStatus  {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_status(
-                    self.uniffiClonePointer()
-                    
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_rust_buffer,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_rust_buffer,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_rust_buffer,
-            liftFunc: FfiConverterTypeSpotifyStatus_lift,
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
-}
-    
 open func stop()  {try! rustCall() {
     uniffi_gutemusik_engine_fn_method_spotifyclient_stop(self.uniffiClonePointer(),$0
     )
@@ -1338,21 +1224,10 @@ open func stop()  {try! rustCall() {
     /**
      * Opens the streaming session early so the first play starts faster.
      */
-open func warmUp()async throws   {
-    return
-        try  await uniffiRustCallAsync(
-            rustFutureFunc: {
-                uniffi_gutemusik_engine_fn_method_spotifyclient_warm_up(
-                    self.uniffiClonePointer()
-                    
-                )
-            },
-            pollFunc: ffi_gutemusik_engine_rust_future_poll_void,
-            completeFunc: ffi_gutemusik_engine_rust_future_complete_void,
-            freeFunc: ffi_gutemusik_engine_rust_future_free_void,
-            liftFunc: { $0 },
-            errorHandler: FfiConverterTypeEngineError_lift
-        )
+open func warmUp()  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifyclient_warm_up(self.uniffiClonePointer(),$0
+    )
+}
 }
     
 
@@ -1406,6 +1281,218 @@ public func FfiConverterTypeSpotifyClient_lift(_ pointer: UnsafeMutableRawPointe
 #endif
 public func FfiConverterTypeSpotifyClient_lower(_ value: SpotifyClient) -> UnsafeMutableRawPointer {
     return FfiConverterTypeSpotifyClient.lower(value)
+}
+
+
+
+
+
+
+/**
+ * Implemented in Swift.
+ */
+public protocol SpotifyListener: AnyObject, Sendable {
+    
+    func onState(state: EngineState) 
+    
+    func onTrackEnded(trackId: String) 
+    
+}
+/**
+ * Implemented in Swift.
+ */
+open class SpotifyListenerImpl: SpotifyListener, @unchecked Sendable {
+    fileprivate let pointer: UnsafeMutableRawPointer!
+
+    /// Used to instantiate a [FFIObject] without an actual pointer, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoPointer {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromRawPointer pointer: UnsafeMutableRawPointer) {
+        self.pointer = pointer
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noPointer: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing [Pointer] the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noPointer: NoPointer) {
+        self.pointer = nil
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiClonePointer() -> UnsafeMutableRawPointer {
+        return try! rustCall { uniffi_gutemusik_engine_fn_clone_spotifylistener(self.pointer, $0) }
+    }
+    // No primary constructor declared for this class.
+
+    deinit {
+        guard let pointer = pointer else {
+            return
+        }
+
+        try! rustCall { uniffi_gutemusik_engine_fn_free_spotifylistener(pointer, $0) }
+    }
+
+    
+
+    
+open func onState(state: EngineState)  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifylistener_on_state(self.uniffiClonePointer(),
+        FfiConverterTypeEngineState_lower(state),$0
+    )
+}
+}
+    
+open func onTrackEnded(trackId: String)  {try! rustCall() {
+    uniffi_gutemusik_engine_fn_method_spotifylistener_on_track_ended(self.uniffiClonePointer(),
+        FfiConverterString.lower(trackId),$0
+    )
+}
+}
+    
+
+}
+
+
+// Put the implementation in a struct so we don't pollute the top-level namespace
+fileprivate struct UniffiCallbackInterfaceSpotifyListener {
+
+    // Create the VTable using a series of closures.
+    // Swift automatically converts these into C callback functions.
+    //
+    // This creates 1-element array, since this seems to be the only way to construct a const
+    // pointer that we can pass to the Rust code.
+    static let vtable: [UniffiVTableCallbackInterfaceSpotifyListener] = [UniffiVTableCallbackInterfaceSpotifyListener(
+        onState: { (
+            uniffiHandle: UInt64,
+            state: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSpotifyListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onState(
+                     state: try FfiConverterTypeEngineState_lift(state)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        onTrackEnded: { (
+            uniffiHandle: UInt64,
+            trackId: RustBuffer,
+            uniffiOutReturn: UnsafeMutableRawPointer,
+            uniffiCallStatus: UnsafeMutablePointer<RustCallStatus>
+        ) in
+            let makeCall = {
+                () throws -> () in
+                guard let uniffiObj = try? FfiConverterTypeSpotifyListener.handleMap.get(handle: uniffiHandle) else {
+                    throw UniffiInternalError.unexpectedStaleHandle
+                }
+                return uniffiObj.onTrackEnded(
+                     trackId: try FfiConverterString.lift(trackId)
+                )
+            }
+
+            
+            let writeReturn = { () }
+            uniffiTraitInterfaceCall(
+                callStatus: uniffiCallStatus,
+                makeCall: makeCall,
+                writeReturn: writeReturn
+            )
+        },
+        uniffiFree: { (uniffiHandle: UInt64) -> () in
+            let result = try? FfiConverterTypeSpotifyListener.handleMap.remove(handle: uniffiHandle)
+            if result == nil {
+                print("Uniffi callback interface SpotifyListener: handle missing in uniffiFree")
+            }
+        }
+    )]
+}
+
+private func uniffiCallbackInitSpotifyListener() {
+    uniffi_gutemusik_engine_fn_init_callback_vtable_spotifylistener(UniffiCallbackInterfaceSpotifyListener.vtable)
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeSpotifyListener: FfiConverter {
+    fileprivate static let handleMap = UniffiHandleMap<SpotifyListener>()
+
+    typealias FfiType = UnsafeMutableRawPointer
+    typealias SwiftType = SpotifyListener
+
+    public static func lift(_ pointer: UnsafeMutableRawPointer) throws -> SpotifyListener {
+        return SpotifyListenerImpl(unsafeFromRawPointer: pointer)
+    }
+
+    public static func lower(_ value: SpotifyListener) -> UnsafeMutableRawPointer {
+        guard let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: handleMap.insert(obj: value))) else {
+            fatalError("Cast to UnsafeMutableRawPointer failed")
+        }
+        return ptr
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpotifyListener {
+        let v: UInt64 = try readInt(&buf)
+        // The Rust code won't compile if a pointer won't fit in a UInt64.
+        // We have to go via `UInt` because that's the thing that's the size of a pointer.
+        let ptr = UnsafeMutableRawPointer(bitPattern: UInt(truncatingIfNeeded: v))
+        if (ptr == nil) {
+            throw UniffiInternalError.unexpectedNullPointer
+        }
+        return try lift(ptr!)
+    }
+
+    public static func write(_ value: SpotifyListener, into buf: inout [UInt8]) {
+        // This fiddling is because `Int` is the thing that's the same size as a pointer.
+        // The Rust code won't compile if a pointer won't fit in a `UInt64`.
+        writeInt(&buf, UInt64(bitPattern: Int64(Int(bitPattern: lower(value)))))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpotifyListener_lift(_ pointer: UnsafeMutableRawPointer) throws -> SpotifyListener {
+    return try FfiConverterTypeSpotifyListener.lift(pointer)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeSpotifyListener_lower(_ value: SpotifyListener) -> UnsafeMutableRawPointer {
+    return FfiConverterTypeSpotifyListener.lower(value)
 }
 
 
@@ -1524,202 +1611,6 @@ public func FfiConverterTypeEngineState_lower(_ value: EngineState) -> RustBuffe
 }
 
 
-public struct SpotifyStatus {
-    public var apiSignedIn: Bool
-    public var streamSignedIn: Bool
-    public var user: String?
-    public var clientId: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(apiSignedIn: Bool, streamSignedIn: Bool, user: String?, clientId: String?) {
-        self.apiSignedIn = apiSignedIn
-        self.streamSignedIn = streamSignedIn
-        self.user = user
-        self.clientId = clientId
-    }
-}
-
-#if compiler(>=6)
-extension SpotifyStatus: Sendable {}
-#endif
-
-
-extension SpotifyStatus: Equatable, Hashable {
-    public static func ==(lhs: SpotifyStatus, rhs: SpotifyStatus) -> Bool {
-        if lhs.apiSignedIn != rhs.apiSignedIn {
-            return false
-        }
-        if lhs.streamSignedIn != rhs.streamSignedIn {
-            return false
-        }
-        if lhs.user != rhs.user {
-            return false
-        }
-        if lhs.clientId != rhs.clientId {
-            return false
-        }
-        return true
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(apiSignedIn)
-        hasher.combine(streamSignedIn)
-        hasher.combine(user)
-        hasher.combine(clientId)
-    }
-}
-
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSpotifyStatus: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpotifyStatus {
-        return
-            try SpotifyStatus(
-                apiSignedIn: FfiConverterBool.read(from: &buf), 
-                streamSignedIn: FfiConverterBool.read(from: &buf), 
-                user: FfiConverterOptionString.read(from: &buf), 
-                clientId: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SpotifyStatus, into buf: inout [UInt8]) {
-        FfiConverterBool.write(value.apiSignedIn, into: &buf)
-        FfiConverterBool.write(value.streamSignedIn, into: &buf)
-        FfiConverterOptionString.write(value.user, into: &buf)
-        FfiConverterOptionString.write(value.clientId, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSpotifyStatus_lift(_ buf: RustBuffer) throws -> SpotifyStatus {
-    return try FfiConverterTypeSpotifyStatus.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSpotifyStatus_lower(_ value: SpotifyStatus) -> RustBuffer {
-    return FfiConverterTypeSpotifyStatus.lower(value)
-}
-
-
-public struct SpotifyTrack {
-    public var uri: String
-    public var id: String
-    public var title: String
-    public var artist: String
-    public var album: String
-    public var durationSecs: Double
-    public var artworkUrl: String?
-
-    // Default memberwise initializers are never public by default, so we
-    // declare one manually.
-    public init(uri: String, id: String, title: String, artist: String, album: String, durationSecs: Double, artworkUrl: String?) {
-        self.uri = uri
-        self.id = id
-        self.title = title
-        self.artist = artist
-        self.album = album
-        self.durationSecs = durationSecs
-        self.artworkUrl = artworkUrl
-    }
-}
-
-#if compiler(>=6)
-extension SpotifyTrack: Sendable {}
-#endif
-
-
-extension SpotifyTrack: Equatable, Hashable {
-    public static func ==(lhs: SpotifyTrack, rhs: SpotifyTrack) -> Bool {
-        if lhs.uri != rhs.uri {
-            return false
-        }
-        if lhs.id != rhs.id {
-            return false
-        }
-        if lhs.title != rhs.title {
-            return false
-        }
-        if lhs.artist != rhs.artist {
-            return false
-        }
-        if lhs.album != rhs.album {
-            return false
-        }
-        if lhs.durationSecs != rhs.durationSecs {
-            return false
-        }
-        if lhs.artworkUrl != rhs.artworkUrl {
-            return false
-        }
-        return true
-    }
-
-    public func hash(into hasher: inout Hasher) {
-        hasher.combine(uri)
-        hasher.combine(id)
-        hasher.combine(title)
-        hasher.combine(artist)
-        hasher.combine(album)
-        hasher.combine(durationSecs)
-        hasher.combine(artworkUrl)
-    }
-}
-
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public struct FfiConverterTypeSpotifyTrack: FfiConverterRustBuffer {
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SpotifyTrack {
-        return
-            try SpotifyTrack(
-                uri: FfiConverterString.read(from: &buf), 
-                id: FfiConverterString.read(from: &buf), 
-                title: FfiConverterString.read(from: &buf), 
-                artist: FfiConverterString.read(from: &buf), 
-                album: FfiConverterString.read(from: &buf), 
-                durationSecs: FfiConverterDouble.read(from: &buf), 
-                artworkUrl: FfiConverterOptionString.read(from: &buf)
-        )
-    }
-
-    public static func write(_ value: SpotifyTrack, into buf: inout [UInt8]) {
-        FfiConverterString.write(value.uri, into: &buf)
-        FfiConverterString.write(value.id, into: &buf)
-        FfiConverterString.write(value.title, into: &buf)
-        FfiConverterString.write(value.artist, into: &buf)
-        FfiConverterString.write(value.album, into: &buf)
-        FfiConverterDouble.write(value.durationSecs, into: &buf)
-        FfiConverterOptionString.write(value.artworkUrl, into: &buf)
-    }
-}
-
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSpotifyTrack_lift(_ buf: RustBuffer) throws -> SpotifyTrack {
-    return try FfiConverterTypeSpotifyTrack.lift(buf)
-}
-
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-public func FfiConverterTypeSpotifyTrack_lower(_ value: SpotifyTrack) -> RustBuffer {
-    return FfiConverterTypeSpotifyTrack.lower(value)
-}
-
-
 public enum EngineError: Swift.Error {
 
     
@@ -1797,17 +1688,20 @@ extension EngineError: Foundation.LocalizedError {
 
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * Which of the two logins.
+ */
 
 public enum SpotifyLogin {
     
     /**
-     * Library and search, through the user's own Spotify app.
+     * Web API: library, playlists, search.
      */
-    case api
+    case library
     /**
-     * Playback, through librespot's client ID.
+     * librespot session: playback.
      */
-    case stream
+    case playback
 }
 
 
@@ -1825,9 +1719,9 @@ public struct FfiConverterTypeSpotifyLogin: FfiConverterRustBuffer {
         let variant: Int32 = try readInt(&buf)
         switch variant {
         
-        case 1: return .api
+        case 1: return .library
         
-        case 2: return .stream
+        case 2: return .playback
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -1837,11 +1731,11 @@ public struct FfiConverterTypeSpotifyLogin: FfiConverterRustBuffer {
         switch value {
         
         
-        case .api:
+        case .library:
             writeInt(&buf, Int32(1))
         
         
-        case .stream:
+        case .playback:
             writeInt(&buf, Int32(2))
         
         }
@@ -1895,77 +1789,6 @@ fileprivate struct FfiConverterOptionString: FfiConverterRustBuffer {
     }
 }
 
-#if swift(>=5.8)
-@_documentation(visibility: private)
-#endif
-fileprivate struct FfiConverterSequenceTypeSpotifyTrack: FfiConverterRustBuffer {
-    typealias SwiftType = [SpotifyTrack]
-
-    public static func write(_ value: [SpotifyTrack], into buf: inout [UInt8]) {
-        let len = Int32(value.count)
-        writeInt(&buf, len)
-        for item in value {
-            FfiConverterTypeSpotifyTrack.write(item, into: &buf)
-        }
-    }
-
-    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [SpotifyTrack] {
-        let len: Int32 = try readInt(&buf)
-        var seq = [SpotifyTrack]()
-        seq.reserveCapacity(Int(len))
-        for _ in 0 ..< len {
-            seq.append(try FfiConverterTypeSpotifyTrack.read(from: &buf))
-        }
-        return seq
-    }
-}
-private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
-private let UNIFFI_RUST_FUTURE_POLL_MAYBE_READY: Int8 = 1
-
-fileprivate let uniffiContinuationHandleMap = UniffiHandleMap<UnsafeContinuation<Int8, Never>>()
-
-fileprivate func uniffiRustCallAsync<F, T>(
-    rustFutureFunc: () -> UInt64,
-    pollFunc: (UInt64, @escaping UniffiRustFutureContinuationCallback, UInt64) -> (),
-    completeFunc: (UInt64, UnsafeMutablePointer<RustCallStatus>) -> F,
-    freeFunc: (UInt64) -> (),
-    liftFunc: (F) throws -> T,
-    errorHandler: ((RustBuffer) throws -> Swift.Error)?
-) async throws -> T {
-    // Make sure to call the ensure init function since future creation doesn't have a
-    // RustCallStatus param, so doesn't use makeRustCall()
-    uniffiEnsureGutemusikEngineInitialized()
-    let rustFuture = rustFutureFunc()
-    defer {
-        freeFunc(rustFuture)
-    }
-    var pollResult: Int8;
-    repeat {
-        pollResult = await withUnsafeContinuation {
-            pollFunc(
-                rustFuture,
-                uniffiFutureContinuationCallback,
-                uniffiContinuationHandleMap.insert(obj: $0)
-            )
-        }
-    } while pollResult != UNIFFI_RUST_FUTURE_POLL_READY
-
-    return try liftFunc(makeRustCall(
-        { completeFunc(rustFuture, $0) },
-        errorHandler: errorHandler
-    ))
-}
-
-// Callback handlers for an async calls.  These are invoked by Rust when the future is ready.  They
-// lift the return value or error and resume the suspended function.
-fileprivate func uniffiFutureContinuationCallback(handle: UInt64, pollResult: Int8) {
-    if let continuation = try? uniffiContinuationHandleMap.remove(handle: handle) {
-        continuation.resume(returning: pollResult)
-    } else {
-        print("uniffiFutureContinuationCallback invalid handle")
-    }
-}
-
 private enum InitializationResult {
     case ok
     case contractVersionMismatch
@@ -2014,65 +1837,66 @@ private let initializationResult: InitializationResult = {
     if (uniffi_gutemusik_engine_checksum_method_gutemusikengine_stop() != 55034) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_api_get() != 31476) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_api() != 27711) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_finish_login() != 41065) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_begin_login() != 36651) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_login_url() != 19674) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_cancel_login() != 2044) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_logout() != 60336) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_finish_login() != 35341) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_has_login() != 7014) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_is_logged_in() != 27557) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_logout() != 52855) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_pause() != 19844) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_play() != 32036) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_play() != 23379) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_preload() != 59647) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_redirect_uri() != 15498) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_preload() != 20243) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_resume() != 63613) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_saved_tracks() != 37155) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_search_tracks() != 31488) {
-        return InitializationResult.apiChecksumMismatch
-    }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_seek() != 20588) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_set_client_id() != 27843) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_method_spotifyclient_set_volume() != 58505) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_status() != 1439) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_stop() != 44559) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_stop() != 40428) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_warm_up() != 19906) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_method_spotifyclient_warm_up() != 57356) {
+    if (uniffi_gutemusik_engine_checksum_method_spotifylistener_on_state() != 41483) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_gutemusik_engine_checksum_method_spotifylistener_on_track_ended() != 4007) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_gutemusik_engine_checksum_constructor_gutemusikengine_new() != 1681) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_gutemusik_engine_checksum_constructor_spotifyclient_new() != 28553) {
+    if (uniffi_gutemusik_engine_checksum_constructor_spotifyclient_new() != 6072) {
         return InitializationResult.apiChecksumMismatch
     }
 
     uniffiCallbackInitEngineListener()
+    uniffiCallbackInitSpotifyListener()
     return InitializationResult.ok
 }()
 
