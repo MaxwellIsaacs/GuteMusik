@@ -189,6 +189,7 @@ struct LibraryView: View {
         }
         #if canImport(GuteMusikEngine)
         .navigationDestination(for: SpotifyDestination.self) { SpotifyDestinationView(destination: $0) }
+        .navigationDestination(for: MergedLibraryDestination.self) { MergedLibraryDestinationView(destination: $0) }
         #endif
         .onAppear { localPinnedItems = allPinnedItems }
         .onChange(of: allPinnedItems.count) { _, _ in localPinnedItems = allPinnedItems }
@@ -239,24 +240,15 @@ struct LibraryView: View {
         return VStack(alignment: .leading, spacing: MinidiscSpacing.s) {
             VStack(spacing: 0) {
                 if isOnline || (!local.playlists.isEmpty) {
-                    NavigationLink(value: HomeDestination.libraryPlaylists) {
-                        HomeLibraryRowLabel(title: "Playlists", systemImage: "music.note.list")
-                    }
-                    .buttonStyle(.plain)
+                    LibraryRowLink(destination: .libraryPlaylists, title: "Playlists", systemImage: "music.note.list")
                     Divider().padding(.leading, 52)
                 }
                 if isOnline || !local.albums.isEmpty || container?.serverState.activeServer == nil || container?.localMusic.catalog.albums.isEmpty == false {
-                    NavigationLink(value: HomeDestination.libraryAlbums) {
-                        HomeLibraryRowLabel(title: "Albums", systemImage: "square.stack")
-                    }
-                    .buttonStyle(.plain)
+                    LibraryRowLink(destination: .libraryAlbums, title: "Albums", systemImage: "square.stack")
                     Divider().padding(.leading, 52)
                 }
                 if isOnline || !local.artists.isEmpty || container?.serverState.activeServer == nil || container?.localMusic.catalog.artists.isEmpty == false {
-                    NavigationLink(value: HomeDestination.libraryArtists) {
-                        HomeLibraryRowLabel(title: "Artists", systemImage: "music.mic")
-                    }
-                    .buttonStyle(.plain)
+                    LibraryRowLink(destination: .libraryArtists, title: "Artists", systemImage: "music.mic")
                     Divider().padding(.leading, 52)
                 }
                 if isOnline || !local.songs.isEmpty || container?.serverState.activeServer == nil || container?.localMusic.catalog.songs.isEmpty == false {
@@ -267,10 +259,7 @@ struct LibraryView: View {
                     Divider().padding(.leading, 52)
                 }
                 if isOnline || (!local.favorites.songs.isEmpty || !local.favorites.albums.isEmpty || !local.favorites.artists.isEmpty) {
-                    NavigationLink(value: HomeDestination.libraryFavorites) {
-                        HomeLibraryRowLabel(title: "Favorites", systemImage: "star.fill")
-                    }
-                    .buttonStyle(.plain)
+                    LibraryRowLink(destination: .libraryFavorites, title: "Favorites", systemImage: "star.fill")
                     Divider().padding(.leading, 52)
                 }
                 if isOnline || (local.songs.contains(where: \.isDownloaded)) {
@@ -434,6 +423,41 @@ private struct HomePinnedCard: View {
             }
         }
     }
+}
+
+/// A Library row. With Spotify connected, Albums, Artists, Playlists and
+/// Favorites open the merged Navidrome + Spotify lists instead.
+private struct LibraryRowLink: View {
+    let destination: HomeDestination
+    let title: LocalizedStringKey
+    let systemImage: String
+
+    var body: some View {
+        #if canImport(GuteMusikEngine)
+        if SpotifyService.shared.isLoggedIn, let merged = mergedDestination {
+            NavigationLink(value: merged) { HomeLibraryRowLabel(title: title, systemImage: systemImage) }
+                .buttonStyle(.plain)
+        } else {
+            NavigationLink(value: destination) { HomeLibraryRowLabel(title: title, systemImage: systemImage) }
+                .buttonStyle(.plain)
+        }
+        #else
+        NavigationLink(value: destination) { HomeLibraryRowLabel(title: title, systemImage: systemImage) }
+            .buttonStyle(.plain)
+        #endif
+    }
+
+    #if canImport(GuteMusikEngine)
+    private var mergedDestination: MergedLibraryDestination? {
+        switch destination {
+        case .libraryAlbums: .albums
+        case .libraryArtists: .artists
+        case .libraryPlaylists: .playlists
+        case .libraryFavorites: .liked
+        default: nil
+        }
+    }
+    #endif
 }
 
 private struct HomeLibraryRowLabel: View {
